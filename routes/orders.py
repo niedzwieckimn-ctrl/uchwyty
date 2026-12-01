@@ -567,32 +567,103 @@ def register_routes(context):
         if not items:
             return "Dodaj minimum 1 pozycjÄ™", 400
 
+        price_list = "pln"
+        if customer_id > 0:
+            if supabase_enabled():
+                customer_rows = supabase_request(
+                    "/rest/v1/customers",
+                    params={"select": "id,price_list", "id": f"eq.{customer_id}", "limit": 1},
+                    timeout=15,
+                ) or []
+                if not customer_rows:
+                    return "Nie znaleziono wybranego klienta", 400
+                price_list = normalize_client_price_list(customer_rows[0].get("price_list"))
+            else:
+                c = conn()
+                try:
+                    customer = c.execute("SELECT price_list FROM customers WHERE id=?", (customer_id,)).fetchone()
+                finally:
+                    c.close()
+                if not customer:
+                    return "Nie znaleziono wybranego klienta", 400
+                price_list = normalize_client_price_list(customer["price_list"])
+        currency = price_list_currency(price_list)
+        priced_items = items
+        if price_list == "eu_eur":
+            c = conn()
+            try:
+                product_by_id = {}
+                for pid, _ in items:
+                    product = c.execute("SELECT sku FROM products WHERE id=?", (pid,)).fetchone()
+                    if not product:
+                        return f"Nie znaleziono produktu ID {pid}", 400
+                    product_by_id[pid] = product["sku"]
+                if supabase_enabled():
+                    sku_filter = ",".join(json.dumps(sku, ensure_ascii=False) for sku in sorted(set(product_by_id.values())))
+                    price_rows = supabase_request(
+                        "/rest/v1/pricing_eur",
+                        params={"select": "sku,price_eur,uvp_eur", "sku": f"in.({sku_filter})", "limit": len(product_by_id)},
+                        timeout=15,
+                    ) or []
+                else:
+                    price_rows = [dict(row) for row in c.execute("SELECT sku,price_eur,uvp_eur FROM pricing_eur")]
+            finally:
+                c.close()
+            prices_by_sku = {norm(row["sku"]).casefold(): row for row in price_rows}
+            priced_items = []
+            for pid, qty in items:
+                sku = product_by_id[pid]
+                price = prices_by_sku.get(norm(sku).casefold())
+                unit_net = money_float(price.get("price_eur")) if price else 0
+                if unit_net <= 0:
+                    return f"Brak ceny w cenniku EUR dla SKU {sku}", 400
+                priced_items.append({
+                    "product_id": pid,
+                    "qty": qty,
+                    "unit_net_price": unit_net,
+                    "unit_gross_price": unit_net,
+                    "unit_retail_price": money_float(price.get("uvp_eur")),
+                    "currency": "EUR",
+                })
+
         if supabase_enabled():
-            oid = remote_first_create_order(customer_id if customer_id > 0 else None, customer_name, customer_address, customer_phone, customer_email, note, items)
+            oid = remote_first_create_order(
+                customer_id if customer_id > 0 else None, customer_name, customer_address,
+                customer_phone, customer_email, note, priced_items,
+                price_list=price_list, currency=currency,
+            )
         else:
             c = conn()
             cur = c.cursor()
             created_at = now_iso()
             cur.execute("""
-              INSERT INTO orders(order_no, customer_id, customer_name, customer_address, customer_phone, customer_email, status, note, created_at, qr_data_url)
-              VALUES(?,?,?,?,?,?,?,?,?,?)
-            """, ("TEMP", customer_id if customer_id > 0 else None, customer_name, customer_address, customer_phone, customer_email, "new", note, created_at, ""))
+              INSERT INTO orders(order_no, customer_id, customer_name, customer_address, customer_phone, customer_email, status, note, created_at, qr_data_url, price_list, currency)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            """, ("TEMP", customer_id if customer_id > 0 else None, customer_name, customer_address, customer_phone, customer_email, "new", note, created_at, "", price_list, currency))
             oid = cur.lastrowid
 
             order_no = make_order_no(oid, created_at)
             qr_data_url = ""
             cur.execute("UPDATE orders SET order_no=?, qr_data_url=? WHERE id=?", (order_no, qr_data_url, oid))
 
-            for pid, qty in items:
+            for item in priced_items:
+                if isinstance(item, dict):
+                    pid, qty = item["product_id"], item["qty"]
+                else:
+                    pid, qty = item
                 cur.execute("SELECT sku FROM products WHERE id=?", (pid,))
                 p = cur.fetchone()
                 if not p:
                     continue
                 sku = p["sku"]
                 cur.execute("""
-                  INSERT INTO order_items(order_id, product_id, sku, qty, created_at)
-                  VALUES(?,?,?,?,?)
-                """, (oid, pid, sku, qty, now_iso()))
+                  INSERT INTO order_items(order_id, product_id, sku, qty, unit_net_price, unit_gross_price, unit_retail_price, currency, created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?)
+                """, (oid, pid, sku, qty,
+                      item.get("unit_net_price") if isinstance(item, dict) else None,
+                      item.get("unit_gross_price") if isinstance(item, dict) else None,
+                      item.get("unit_retail_price") if isinstance(item, dict) else None,
+                      currency, now_iso()))
 
             c.commit()
             c.close()
