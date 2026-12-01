@@ -202,7 +202,11 @@ def register_routes(context):
 
             ph = ",".join(["?"] * len(open_order_ids))
             cur.execute(f"""
-              SELECT oi.order_id, oi.product_id, SUM(oi.qty) AS qty
+              SELECT oi.order_id, oi.product_id,
+                     SUM(MAX(0, oi.qty - COALESCE((
+                       SELECT SUM(ia.qty) FROM invoice_allocations ia
+                       WHERE ia.order_item_id=oi.id
+                     ),0))) AS qty
               FROM order_items oi
               WHERE oi.order_id IN ({ph})
               GROUP BY oi.order_id, oi.product_id
@@ -259,7 +263,7 @@ def register_routes(context):
                         has_shortage[oid] = 1
 
             for r in rows:
-                if r["status"] in ("new", "packed", "confirmed", "in_delivery"):
+                if norm(r["status"]).lower() in CURRENT_ORDER_STATUSES:
                     r["has_shortage"] = has_shortage.get(r["id"], 0)
                 else:
                     r["has_shortage"] = 0
@@ -903,45 +907,41 @@ def register_routes(context):
             it["delivery_used"] = 0
             it["line_shortage"] = 0
 
-        if norm(o["status"]).lower() in CURRENT_ORDER_STATUSES:
-            availability = {
-                int(row["id"]): row
-                for row in build_replenishment_analysis(
-                    conn, today=app_now().date(), horizon_days=60
-                )
+        if items and norm(o["status"]).lower() in CURRENT_ORDER_STATUSES:
+            product_ids = sorted({int(item["product_id"]) for item in items})
+            product_ph = ",".join("?" for _ in product_ids)
+            status_ph = ",".join("?" for _ in CURRENT_ORDER_STATUSES)
+            cur.execute(f"""
+              SELECT oi.product_id,
+                     SUM(MAX(0, oi.qty - COALESCE((
+                       SELECT SUM(ia.qty) FROM invoice_allocations ia
+                       WHERE ia.order_item_id=oi.id
+                     ),0))) AS remaining_qty
+              FROM order_items oi
+              JOIN orders earlier ON earlier.id=oi.order_id
+              WHERE earlier.id < ?
+                AND COALESCE(earlier.warehouse_issued,0)=0
+                AND LOWER(COALESCE(earlier.status,'')) IN ({status_ph})
+                AND oi.product_id IN ({product_ph})
+              GROUP BY oi.product_id
+            """, (order_id, *sorted(CURRENT_ORDER_STATUSES), *product_ids))
+            prior_demand = {
+                int(row["product_id"]): int(row["remaining_qty"] or 0)
+                for row in cur.fetchall()
             }
-            current_reserved = {}
+            pool_available = {}
+            pool_delivery = {}
             for item in items:
                 product_id = int(item["product_id"])
-                current_reserved[product_id] = (
-                    current_reserved.get(product_id, 0)
-                    + int(item.get("remaining_qty") or 0)
+                if product_id in pool_available:
+                    continue
+                stock_qty = max(0, int(item.get("stock_qty") or 0))
+                incoming_qty = max(0, int(item.get("in_delivery") or 0))
+                earlier_need = prior_demand.get(product_id, 0)
+                pool_available[product_id] = max(0, stock_qty - earlier_need)
+                pool_delivery[product_id] = max(
+                    0, incoming_qty - max(0, earlier_need - stock_qty)
                 )
-            pool_available = {
-                product_id: max(
-                    0,
-                    int(row.get("stock_qty") or 0)
-                    - max(
-                        0,
-                        int(row.get("reserved_qty") or 0)
-                        - current_reserved.get(product_id, 0),
-                    ),
-                )
-                for product_id, row in availability.items()
-            }
-            pool_delivery = {
-                product_id: max(
-                    0,
-                    int(row.get("incoming_qty") or 0)
-                    - max(
-                        0,
-                        int(row.get("reserved_qty") or 0)
-                        - current_reserved.get(product_id, 0)
-                        - int(row.get("stock_qty") or 0),
-                    ),
-                )
-                for product_id, row in availability.items()
-            }
             for it in items:
                 product_id = int(it["product_id"])
                 need = int(it.get("remaining_qty") or 0)
