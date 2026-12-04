@@ -308,6 +308,7 @@ def register_routes(context):
         tpl = r"""
         {% extends "base.html" %}
         {% block content %}
+          {% if request.args.get('removed_from_active') == '1' %}<div class="card" role="status">Zamówienie zdjęto z aktywnej listy. Powiązana historia została zachowana.</div>{% endif %}
           <style>
             .order-stat-card{position:relative;display:flex;align-items:center;gap:16px;min-height:122px;text-decoration:none;color:inherit;cursor:pointer;overflow:hidden;transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease;background:#fff;}
             .order-stat-card::after{content:'›';position:absolute;right:22px;top:50%;transform:translateY(-50%);font-size:30px;font-weight:400;opacity:.34;}
@@ -1463,56 +1464,79 @@ def register_routes(context):
 
     @app.post("/orders/<int:order_id>/delete")
     def order_delete(order_id):
+        from contextlib import closing
+        from urllib.error import HTTPError
+
+        maybe_pull_shared_from_supabase(required=True)
         if architect_order_redemption(order_id):
-            return 'Zamówienia z wykorzystanym kodem nie można usunąć; użyj korekty z historią', 409
-        c = conn()
-        cur = c.cursor()
-        cur.execute("SELECT id, warehouse_issued FROM orders WHERE id=?", (order_id,))
-        o = cur.fetchone()
-        if not o:
-            c.close()
-            abort(404)
+            return "Zamówienia z wykorzystanym kodem nie można usunąć. Użyj anulowania z historią.", 409
 
-        cur.execute("SELECT product_id, qty FROM order_items WHERE order_id=?", (order_id,))
-        items = [dict(r) for r in cur.fetchall()]
-        cur.execute("SELECT id FROM invoices WHERE order_id=?", (order_id,))
-        invoice_ids = [int(r["id"]) for r in cur.fetchall()]
+        with closing(conn()) as c, c:
+            c.execute("BEGIN IMMEDIATE")
+            order = c.execute(
+                "SELECT order_no, status, warehouse_issued FROM orders WHERE id=?", (order_id,)
+            ).fetchone()
+            if order is None:
+                abort(404)
+            has_documents = c.execute("""
+                SELECT 1 FROM invoices WHERE order_id=?
+                UNION ALL SELECT 1 FROM invoice_allocations WHERE order_id=?
+                LIMIT 1
+            """, (order_id, order_id)).fetchone()
+            if order["warehouse_issued"] or has_documents or order["status"] not in {"new", "confirmed", "cancelled"}:
+                return "Zamówienie jest już w realizacji lub ma dokumenty. Użyj właściwego przebiegu korekty.", 409
 
-        changed_product_ids = []
-        if int(o["warehouse_issued"] or 0) == 1:
-            for it in items:
-                pid = int(it["product_id"])
-                qty = int(it["qty"])
-                cur.execute("INSERT OR IGNORE INTO stock(product_id, qty) VALUES (?, 0)", (pid,))
-                cur.execute("UPDATE stock SET qty = qty + ? WHERE product_id=?", (qty, pid))
-                changed_product_ids.append(pid)
+            cancelled = False
+            if supabase_enabled():
+                identity = {"id": f"eq.{order_id}", "order_no": f"eq.{order['order_no']}"}
+                filters = {**identity, "status": f"eq.{order['status']}", "warehouse_issued": "eq.0"}
+                try:
+                    try:
+                        deleted = supabase_request(
+                            "/rest/v1/orders", method="DELETE", params={**filters, "select": "id"},
+                            prefer="return=representation", timeout=10,
+                        )
+                    except HTTPError as exc:
+                        # PostgreSQL keeps orders referenced by portal requests or email history.
+                        if exc.code != 409 or json.loads(exc.read()).get("code") != "23503":
+                            raise
+                        if order["status"] not in {"new", "cancelled"}:
+                            return "Zamówienie ma powiązaną historię. Otwórz je i użyj anulowania.", 409
+                        remote_items = supabase_request(
+                            "/rest/v1/order_items",
+                            params={"order_id": f"eq.{order_id}", "select": "id", "limit": 1}, timeout=10,
+                        )
+                        if remote_items != [] or c.execute(
+                            "SELECT 1 FROM order_items WHERE order_id=? LIMIT 1", (order_id,)
+                        ).fetchone():
+                            return "Zamówienie ma pozycje i powiązaną historię. Otwórz je i użyj anulowania.", 409
+                        updated = supabase_request(
+                            "/rest/v1/orders", method="PATCH",
+                            params={**filters, "select": "id,status"},
+                            payload={"status": "cancelled"}, prefer="return=representation", timeout=10,
+                        )
+                        cancelled = updated == [{"id": order_id, "status": "cancelled"}]
+                        if not cancelled:
+                            return "Zamówienie zmieniło się w trakcie zapisu. Odśwież listę.", 409
+                    else:
+                        if deleted != [{"id": order_id}]:
+                            # A previous attempt may have reached the server even if its response was lost.
+                            remaining = supabase_request(
+                                "/rest/v1/orders", params={**identity, "select": "id"}, timeout=10,
+                            )
+                            if remaining != []:
+                                return "Zamówienie zmieniło się w trakcie zapisu. Odśwież listę.", 409
+                except Exception:
+                    app.logger.exception("ORDER_DELETE_SYNC_FAILED order_id=%s", order_id)
+                    return "Nie potwierdzono usunięcia zamówienia w chmurze. Odśwież listę i spróbuj ponownie.", 503
 
-        if invoice_ids:
-            cur.execute("DELETE FROM invoice_allocations WHERE invoice_id IN (" + ",".join(["?"] * len(invoice_ids)) + ")", tuple(invoice_ids))
-            cur.execute("DELETE FROM invoice_meta WHERE invoice_id IN (" + ",".join(["?"] * len(invoice_ids)) + ")", tuple(invoice_ids))
-        cur.execute("DELETE FROM invoice_allocations WHERE order_id=?", (order_id,))
-        cur.execute("DELETE FROM invoices WHERE order_id=?", (order_id,))
-        cur.execute("DELETE FROM order_items WHERE order_id=?", (order_id,))
-        cur.execute("DELETE FROM orders WHERE id=?", (order_id,))
-        c.commit()
-        c.close()
+            if cancelled:
+                c.execute("UPDATE orders SET status='cancelled' WHERE id=?", (order_id,))
+            else:
+                c.execute("DELETE FROM order_items WHERE order_id=?", (order_id,))
+                c.execute("DELETE FROM orders WHERE id=?", (order_id,))
 
-        if supabase_enabled():
-            try:
-                supabase_delete_rows("invoice_allocations", {"order_id": order_id})
-                for iid in invoice_ids:
-                    supabase_delete_rows("invoice_allocations", {"invoice_id": iid})
-                    supabase_delete_rows("invoice_meta", {"invoice_id": iid})
-                    supabase_delete_rows("invoices", {"id": iid})
-                supabase_delete_rows("order_items", {"order_id": order_id})
-                supabase_delete_rows("orders", {"id": order_id})
-                if changed_product_ids:
-                    sync_local_rows_to_supabase("stock", "product_id", changed_product_ids)
-            except Exception:
-                pass
-
-        return redirect(url_for("orders"))
-
+        return redirect(url_for("orders", **({"removed_from_active": "1"} if cancelled else {})))
 
 
     @app.post("/orders/<int:order_id>/status")
