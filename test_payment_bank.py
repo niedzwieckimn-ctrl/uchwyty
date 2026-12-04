@@ -75,3 +75,55 @@ def test_proforma_route_uses_same_foreign_bank(numbering_db, foreign, monkeypatc
     assert payment_bank.display_iban(IBAN) in text and 'REVOLT21' in text
     monkeypatch.delenv('FOREIGN_INVOICE_IBAN')
     assert client.get('/orders/1/proforma').status_code==409
+
+
+def test_foreign_shipping_proforma_invoice_and_bank(numbering_db, foreign, monkeypatch):
+    from foreign_shipping import shipping_amount
+    from test_invoice_refactor import foreign_invoice, COMPANY, ITEMS
+    from ksef_module import FA3_NS, validate_fa3_xml
+    from xml.etree import ElementTree as ET
+    assert str(shipping_amount('12,50')) == '12.50'
+    for bad in ('-1', '1.234', 'NaN'):
+        with pytest.raises(ValueError):
+            shipping_amount(bad)
+    db = b.conn()
+    db.execute("UPDATE orders SET currency='EUR' WHERE id=1")
+    db.execute("INSERT INTO company_profile(id,company_name,bank_account,bank_swift,updated_at) VALUES(1,'Test','DOMESTIC-ACCOUNT','ALBPPLPWXXX','2026-10-08')")
+    db.commit(); db.close()
+    monkeypatch.setattr(b, 'maybe_pull_shared_from_supabase', lambda *a, **kw: None)
+    monkeypatch.setattr(b, 'supabase_enabled', lambda: False)
+    monkeypatch.setattr(b, '_client_order_items_local', lambda *a: [
+        {'sku':'TEST','model':'Uchwyt','qty':2,'unit_net_price':10}
+    ])
+    monkeypatch.setattr(b, '_client_profile_for_email', lambda *a: {'language':'de'})
+    monkeypatch.setattr(b, 'find_logo_path', lambda: '')
+    monkeypatch.setattr(b, 'DATA_DIR', str(numbering_db))
+    monkeypatch.setitem(b.app.config, 'SECRET_KEY', 'test-only-key')
+    client = b.app.test_client()
+    with client.session_transaction() as s:
+        s['admin_authenticated'] = True
+        s['csrf_token'] = 'test-csrf'
+    response = client.post('/orders/1/proforma', data={'shipping_cost_eur':'12.50', 'csrf_token':'test-csrf'})
+    assert response.status_code == 200, response.text
+    proforma = PdfReader(io.BytesIO(response.data)).pages[0].extract_text()
+    assert 'Versandkosten' in proforma and '32,50 EUR' in proforma
+    assert payment_bank.display_iban(IBAN) in proforma and 'REVOLT21' in proforma
+    db = b.conn()
+    assert db.execute('SELECT shipping_cost_eur FROM orders WHERE id=1').fetchone()[0] == 12.5
+    db.close()
+    order = {'id':1, 'customer_name':'Test Buyer'}
+    items = [{'sku':'TEST','name':'Uchwyt','model':'Test','qty':2,'net_price':10,
+              'line_value_net':20,'vat_rate':0,'currency':'EUR'}]
+    meta = dict(foreign_invoice(), shipping_cost_eur=12.5)
+    path, net, gross = b.generate_order_invoice_pdf(order, items, meta)
+    invoice = ' '.join(p.extract_text() for p in PdfReader(path).pages)
+    assert (net, gross) == (32.5, 32.5)
+    assert 'Versandkosten' in invoice and payment_bank.display_iban(IBAN) in invoice
+    company = dict(COMPANY, bank_account='DOMESTIC-ACCOUNT', bank_swift='ALBPPLPWXXX')
+    xml = b.build_ksef_draft_xml(meta, company, ITEMS)
+    root = ET.fromstring(xml)
+    ns = {'f': FA3_NS}
+    assert root.findtext('.//f:P_15', namespaces=ns) == '32.50'
+    assert len(root.findall('.//f:FaWiersz', namespaces=ns)) == 2
+    assert root.findtext('.//f:NrRB', namespaces=ns) == IBAN
+    assert validate_fa3_xml(xml, b.ksef_schema_path()) == []
