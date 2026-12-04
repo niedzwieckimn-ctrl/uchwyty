@@ -10,6 +10,7 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 import re
 
 from invoice_types import require_invoice_type
+from foreign_shipping import shipping_amount
 from ksef_module import (
     _add, _buyer_address, _company_address, _date, _dec, _invoice_payment_type,
     _limit, _money, _name_for_item, _nip, _now_utc, _payment_code,
@@ -70,6 +71,10 @@ def validate(invoice, company, items):
             problems.append(f"Pozycja {idx}: ilość musi być większa od 0.")
         if _dec(item.get("net_price")) < 0:
             problems.append(f"Pozycja {idx}: cena netto nie może być ujemna.")
+    try:
+        shipping_amount(invoice.get("shipping_cost_eur"))
+    except ValueError as exc:
+        problems.append(str(exc))
     return problems
 
 
@@ -134,6 +139,8 @@ def generate(invoice, company, items):
         line_net = _dec(item.get("line_value_net"), str(unit_net * qty)).quantize(MONEY_Q, rounding=ROUND_HALF_UP)
         rows.append((item, qty, unit_net, line_net))
         total_net += line_net
+    shipping = shipping_amount(invoice.get("shipping_cost_eur"))
+    total_net += shipping
     total_net = total_net.quantize(MONEY_Q, rounding=ROUND_HALF_UP)
     _add(fa, "P_13_6_2" if invoice_type == "wdt" else "P_13_6_3", _money(total_net))
     _add(fa, "P_15", _money(total_net))
@@ -156,6 +163,15 @@ def generate(invoice, company, items):
         _add(row, "P_8B", _qty(qty))
         _add(row, "P_9A", _price(unit_net))
         _add(row, "P_11", _money(line_net))
+        _add(row, "P_12", vat_code)
+    if shipping:
+        row = SubElement(fa, _tag("FaWiersz"))
+        _add(row, "NrWierszaFa", len(rows) + 1)
+        _add(row, "P_7", "Koszt wysyłki")
+        _add(row, "P_8A", "usł.")
+        _add(row, "P_8B", "1")
+        _add(row, "P_9A", _price(shipping))
+        _add(row, "P_11", _money(shipping))
         _add(row, "P_12", vat_code)
 
     if not int(invoice.get("paid") or 0):
