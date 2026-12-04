@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 from reportlab.lib.units import mm
+from foreign_shipping import shipping_amount
 
 
 TEXTS = {
@@ -73,8 +74,9 @@ def generate_proforma_pdf(order, items, company, language="de", logo_path="", ib
         pdf.drawString(xs[0]+2*mm,y,str(pos)); pdf.drawString(xs[1]+2*mm,y,f"{item.get('sku') or '-'}  {item.get('model') or item.get('name') or ''}"[:58])
         pdf.drawRightString(xs[3]-2*mm,y,str(qty)); pdf.drawRightString(xs[4]-2*mm,y,_money(unit)); pdf.drawRightString(xs[5]-2*mm,y,_money(value)); pdf.drawRightString(xs[6]-2*mm,y,"0%")
         pdf.setStrokeColorRGB(*line); pdf.line(left,y-5*mm,right,y-5*mm); y-=10*mm
+    shipping = shipping_amount(order.get('shipping_cost_eur'))
     y-=4*mm; pdf.setFont(bold,10)
-    for label,value in ((t['net'],total),(f"{t['vat']} 0%",0),(t['shipping_cost'],0),(t['total'],total)):
+    for label,value in ((t['net'],total),(f"{t['vat']} 0%",0),(t['shipping_cost'],shipping),(t['total'],total+shipping)):
         pdf.drawRightString(165*mm,y,f"{label}:"); pdf.drawRightString(right,y,_money(value)); y-=6*mm
     y-=8*mm; pdf.setFont(regular,8.5); pdf.setFillColorRGB(*muted)
     words=t['note'].split(); line_text='';
