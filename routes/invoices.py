@@ -297,6 +297,10 @@ def register_routes(context):
             else:
                 auto_type, order_currency, auto_country = automatic_invoice_tax_context(dict(o), buyer_tax_no, "")
             suggested_invoice_no = next_invoice_no(default_issue)
+            shipping_already_charged = any(
+                float(row.get("shipping_cost_eur") or 0) > 0
+                for row in invoice_rows if int(row.get("order_id") or 0) == order_id
+            )
             data = {
                 "invoice_no": suggested_invoice_no,
                 "place": "Kotuszów",
@@ -313,12 +317,13 @@ def register_routes(context):
                 "discount_percent": "0",
                 "invoice_type": auto_type,
                 "currency": order_currency,
+                "shipping_cost_eur": "0.00" if shipping_already_charged else f"{float(o['shipping_cost_eur'] or 0):.2f}",
             }
         else:
             data = {k: norm(request.form.get(k)) for k in [
                 "invoice_no", "place", "issue_date", "sell_date", "payment_type", "payment_to",
                 "buyer_name", "buyer_tax_no", "buyer_address", "buyer_country",
-                "buyer_email", "buyer_phone", "discount_percent", "invoice_type", "currency"
+                "buyer_email", "buyer_phone", "discount_percent", "invoice_type", "currency", "shipping_cost_eur"
             ]}
             if architect_order_redemption(order_id):
                 from architect_invoice import require_no_second_discount
@@ -344,6 +349,14 @@ def register_routes(context):
                 data["currency"] = auto_currency
                 data["invoice_type"] = auto_type
                 data["buyer_country"] = auto_country
+            from foreign_shipping import shipping_amount
+            if data["invoice_type"] in {"wdt", "export"} and data["currency"] == "EUR":
+                try:
+                    data["shipping_cost_eur"] = str(shipping_amount(data.get("shipping_cost_eur")))
+                except ValueError as exc:
+                    msg = str(exc)
+            else:
+                data["shipping_cost_eur"] = "0.00"
             if not data.get("buyer_address"):
                 data["buyer_address"] = buyer_address_default
             st, pc, city = split_address(data.get("buyer_address", ""))
@@ -524,12 +537,12 @@ def register_routes(context):
                 cur.execute("""
                   INSERT INTO invoices(order_id, invoice_no, issue_date, sell_date, payment_type, payment_to,
                                        buyer_name, buyer_tax_no, buyer_street, buyer_post_code, buyer_city, buyer_country,
-                                       buyer_email, buyer_phone, total_net, total_gross, created_at, invoice_type, currency)
-                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                       buyer_email, buyer_phone, total_net, total_gross, created_at, invoice_type, currency, shipping_cost_eur)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, (
                     order_id, data["invoice_no"], data["issue_date"], data["sell_date"], data["payment_type"], data["payment_to"],
                     data["buyer_name"], data["buyer_tax_no"], data["buyer_street"], data["buyer_post_code"], data["buyer_city"], data["buyer_country"],
-                    data["buyer_email"], data["buyer_phone"], total_net, total_gross, now_iso(), data["invoice_type"], data["currency"]
+                    data["buyer_email"], data["buyer_phone"], total_net, total_gross, now_iso(), data["invoice_type"], data["currency"], float(data["shipping_cost_eur"])
                 ))
                 invoice_id = cur.lastrowid
                 if not invoice_id:
@@ -658,6 +671,9 @@ def register_routes(context):
               </div>
               <div><label class="muted small">Termin pĹ‚atnoĹ›ci</label><input id="invoice_payment_to" name="payment_to" type="date" value="{{ d['payment_to'] }}"></div>
               <div><label class="muted small">Rabat %</label><input name="discount_percent" value="{{ d['discount_percent'] or "0" }}"></div>
+              {% if d['currency'] == 'EUR' and d['invoice_type'] in ['wdt','export'] %}
+                <div><label class="muted small">Koszt wysyłki EUR</label><input type="number" name="shipping_cost_eur" min="0" max="999999.99" step="0.01" value="{{ d['shipping_cost_eur'] or '0.00' }}" required><small class="muted">Domyślnie z proformy tego zamówienia; po wcześniejszym naliczeniu 0 EUR.</small></div>
+              {% endif %}
 
               <div><label class="muted small">Nabywca</label><input name="buyer_name" value="{{ d['buyer_name'] }}" required></div>
               <div><label class="muted small">{{ 'VAT UE nabywcy' if d['invoice_type'] == 'wdt' else ('Tax ID nabywcy' if d['invoice_type'] == 'export' else 'NIP nabywcy') }}</label><input name="buyer_tax_no" value="{{ d['buyer_tax_no'] }}" placeholder="{{ 'np. DE123456789' if d['invoice_type'] == 'wdt' else '' }}"></div>
@@ -1782,12 +1798,20 @@ def register_routes(context):
             data = {k: norm(request.form.get(k)) for k in [
                 "invoice_no", "issue_date", "sell_date", "payment_type", "payment_to",
                 "buyer_name", "buyer_tax_no", "buyer_address", "buyer_country",
-                "buyer_email", "buyer_phone", "invoice_type", "currency"
+                "buyer_email", "buyer_phone", "invoice_type", "currency", "shipping_cost_eur"
             ]}
             data["invoice_type"], data["currency"], automatic_country = saved_tax_context(
                 dict(order_row) if order_row else {}, inv, automatic_invoice_tax_context,
                 data.get("buyer_tax_no"), data.get("buyer_country")
             )
+            from foreign_shipping import shipping_amount
+            if data["invoice_type"] in {"wdt", "export"} and data["currency"] == "EUR":
+                try:
+                    data["shipping_cost_eur"] = str(shipping_amount(data.get("shipping_cost_eur")))
+                except ValueError as exc:
+                    msg = str(exc)
+            else:
+                data["shipping_cost_eur"] = "0.00"
             country_aliases = {
                 "DEUTSCHLAND":"DE", "GERMANY":"DE", "NIEMCY":"DE",
                 "POLSKA":"PL", "POLAND":"PL", "UNITED STATES":"US", "USA":"US",
@@ -1854,12 +1878,12 @@ def register_routes(context):
                       UPDATE invoices
                       SET invoice_no=?, issue_date=?, sell_date=?, payment_type=?, payment_to=?,
                           buyer_name=?, buyer_tax_no=?, buyer_street=?, buyer_post_code=?, buyer_city=?,
-                          buyer_country=?, buyer_email=?, buyer_phone=?, invoice_type=?, currency=?
+                          buyer_country=?, buyer_email=?, buyer_phone=?, invoice_type=?, currency=?, shipping_cost_eur=?
                       WHERE id=?
                     """, (
                         data["invoice_no"], data["issue_date"], data["sell_date"], data["payment_type"], data["payment_to"],
                         data["buyer_name"], data["buyer_tax_no"], st, pc, city,
-                        data["buyer_country"], data["buyer_email"], data["buyer_phone"], data["invoice_type"], data["currency"], invoice_id
+                        data["buyer_country"], data["buyer_email"], data["buyer_phone"], data["invoice_type"], data["currency"], float(data["shipping_cost_eur"]), invoice_id
                     ))
                     import invoice_jobs
                     invoice_jobs.stage(cur,invoice_id,invoice_items,now_iso())
@@ -1903,6 +1927,9 @@ def register_routes(context):
                 </select>
               </div>
               <div><label class="muted small">Termin płatności</label><input name="payment_to" type="date" value="{{ inv.payment_to }}"></div>
+              {% if inv.currency == 'EUR' and inv.invoice_type in ['wdt','export'] %}
+                <div><label class="muted small">Koszt wysyłki EUR</label><input type="number" name="shipping_cost_eur" min="0" max="999999.99" step="0.01" value="{{ '%.2f'|format(inv.shipping_cost_eur or 0) }}" required></div>
+              {% endif %}
               <div><label class="muted small">Nabywca</label><input name="buyer_name" value="{{ inv.buyer_name }}"></div>
               <div><label class="muted small">NIP / VAT UE / Tax ID nabywcy</label><input name="buyer_tax_no" value="{{ inv.buyer_tax_no }}"></div>
               <div><label class="muted small">Adres nabywcy</label><textarea name="buyer_address" placeholder="Ulica&#10;Kod pocztowy Miasto">{{ buyer_address }}</textarea></div>
