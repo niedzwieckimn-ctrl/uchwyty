@@ -1125,7 +1125,12 @@ def register_routes(context):
               <div class="right flex">
                 <a class="btn primary" href="{{ url_for('order_packing_list_download_admin', order_id=o['id']) }}">Pakuj</a>
                 {% if (o['currency'] or 'PLN') == 'EUR' %}
-                  <a class="btn primary" href="{{ url_for('order_proforma', order_id=o['id']) }}" target="_blank">Proforma EUR</a>
+                  <form method="post" action="{{ url_for('order_proforma', order_id=o['id']) }}" target="_blank" class="flex">
+                    <label class="muted small">Wysyłka EUR
+                      <input type="number" name="shipping_cost_eur" min="0" max="999999.99" step="0.01" value="{{ '%.2f'|format(o['shipping_cost_eur'] or 0) }}" required style="width:110px;">
+                    </label>
+                    <button class="btn primary" type="submit">Zapisz i pobierz proformę EUR</button>
+                  </form>
                   <a class="btn primary" href="{{ url_for('order_invoice', order_id=o['id']) }}">Faktura WDT 0%</a>
                 {% else %}
                   <a class="btn primary" href="{{ url_for('order_invoice', order_id=o['id']) }}">Faktura</a>
@@ -2116,7 +2121,7 @@ def register_routes(context):
 
 
 
-    @app.get("/orders/<int:order_id>/proforma")
+    @app.route("/orders/<int:order_id>/proforma", methods=["GET", "POST"])
     def order_proforma(order_id: int):
         """Generate a foreign-customer proforma without creating a Polish invoice/KSeF record."""
         maybe_pull_shared_from_supabase()
@@ -2130,11 +2135,26 @@ def register_routes(context):
             order = dict(row)
             if normalize_order_currency(order.get("currency")) != "EUR":
                 return "Proforma EUR jest dostępna wyłącznie dla zamówień zagranicznych", 400
+            if request.method == "POST":
+                from foreign_shipping import shipping_amount
+                try:
+                    shipping = shipping_amount(request.form.get("shipping_cost_eur"))
+                except ValueError as exc:
+                    return str(exc), 400
+                cur.execute("UPDATE orders SET shipping_cost_eur=? WHERE id=?", (float(shipping), order_id))
+                c.commit()
+                order["shipping_cost_eur"] = float(shipping)
             items = _client_order_items_local(c, order)
             company_row = cur.execute("SELECT * FROM company_profile WHERE id=1").fetchone()
             company = dict(company_row) if company_row else {}
         finally:
             c.close()
+        if request.method == "POST" and supabase_enabled():
+            try:
+                sync_local_rows_to_supabase("orders", "id", [order_id])
+            except Exception:
+                app.logger.exception("PROFORMA_SHIPPING_SYNC_FAILED order_id=%s", order_id)
+                abort(503, description="Nie potwierdzono zapisu kosztu wysyłki. Ponów pobranie proformy.")
         try:
             profile = _client_profile_for_email(order.get("customer_email"))
             language = normalize_client_language(profile.get("language"))
