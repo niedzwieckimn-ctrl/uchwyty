@@ -595,6 +595,7 @@ def init_db():
         warehouse_issued INTEGER NOT NULL DEFAULT 0,
         currency TEXT NOT NULL DEFAULT 'PLN',
         price_list TEXT NOT NULL DEFAULT 'pln',
+        shipping_cost_eur REAL NOT NULL DEFAULT 0,
         tracking_no TEXT,
         carrier TEXT,
         packed_at TEXT,
@@ -746,6 +747,7 @@ def init_db():
         buyer_phone TEXT,
         total_net REAL NOT NULL DEFAULT 0,
         total_gross REAL NOT NULL DEFAULT 0,
+        shipping_cost_eur REAL NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         UNIQUE(invoice_no),
         FOREIGN KEY(order_id) REFERENCES orders(id)
@@ -759,6 +761,8 @@ def init_db():
         cur.execute("ALTER TABLE invoices ADD COLUMN invoice_type TEXT")
     if "currency" not in invoice_cols:
         cur.execute("ALTER TABLE invoices ADD COLUMN currency TEXT")
+    if "shipping_cost_eur" not in invoice_cols:
+        cur.execute("ALTER TABLE invoices ADD COLUMN shipping_cost_eur REAL NOT NULL DEFAULT 0")
 
     cur.execute("""
     CREATE TABLE IF NOT EXISTS invoice_meta(
@@ -1012,6 +1016,8 @@ def init_db():
         cur.execute("ALTER TABLE orders ADD COLUMN currency TEXT NOT NULL DEFAULT 'PLN'")
     if "price_list" not in order_cols:
         cur.execute("ALTER TABLE orders ADD COLUMN price_list TEXT NOT NULL DEFAULT 'pln'")
+    if "shipping_cost_eur" not in order_cols:
+        cur.execute("ALTER TABLE orders ADD COLUMN shipping_cost_eur REAL NOT NULL DEFAULT 0")
     if "tracking_no" not in order_cols:
         cur.execute("ALTER TABLE orders ADD COLUMN tracking_no TEXT")
     if "carrier" not in order_cols:
@@ -4733,6 +4739,8 @@ def _legacy_generate_order_invoice_pdf(order_row, items, meta):
         "it": {"place":"Luogo","issue":"Data fattura","sell":"Data consegna","payment":"Metodo di pagamento","due":"Scadenza","seller":"Venditore","buyer":"Acquirente","name":"Descrizione/SKU","qty":"Quantità","net_unit":"Netto/pz.","gross_unit":"Lordo/pz.","net_value":"Valore netto","discount":"Sconto","net_total":"Totale netto","gross_total":"Totale lordo","wdt":"Cessione intracomunitaria — IVA 0%.","wdt_basis":"Base giuridica: art. 42 della legge polacca sull’IVA; l’aliquota 0% si applica se sono soddisfatte le condizioni di legge.","account":"conto","phone":"tel.","email":"email"},
     }
     pdf_copy = PDF_COPY.get(invoice_language, PDF_COPY["pl"])
+    shipping_copy = {"pl": "Koszt wysyłki", "de": "Versandkosten", "en": "Shipping",
+                     "es": "Transporte", "it": "Spedizione"}.get(invoice_language, "Shipping")
     PAYMENT_COPY = {
         "pl": {"cash":"gotówka","gotowka":"gotówka","gotówka":"gotówka","transfer":"przelew","przelew":"przelew","card":"karta","karta":"karta"},
         "de": {"cash":"Barzahlung","gotowka":"Barzahlung","gotówka":"Barzahlung","transfer":"Überweisung","przelew":"Überweisung","card":"Karte","karta":"Karte"},
@@ -5024,6 +5032,26 @@ def _legacy_generate_order_invoice_pdf(order_row, items, meta):
             y = h - 20 * mm
             cpdf.setFont(pdf_font, body_font)
 
+    from foreign_shipping import shipping_amount
+    shipping_eur = shipping_amount(meta.get("shipping_cost_eur")) if document_type in {"wdt", "export"} and document_currency == "EUR" else Decimal("0.00")
+    if shipping_eur:
+        if y < 48 * mm:
+            cpdf.showPage()
+            y = h - 20 * mm
+        text_y = cell_baseline(y, row_h, pdf_font, body_font)
+        cpdf.setFont(pdf_font, body_font)
+        cpdf.drawCentredString(cell_center(col_x[0], col_x[1]), text_y, str(lp))
+        cpdf.drawString(col_x[1] + 1.5 * mm, text_y, shipping_copy)
+        cpdf.drawCentredString(cell_center(col_x[2], col_x[3]), text_y, "1")
+        cpdf.drawRightString(col_x[4] - 1.5 * mm, text_y, f"{shipping_eur:.2f}")
+        cpdf.drawRightString(col_x[5] - 1.5 * mm, text_y, f"{shipping_eur:.2f}")
+        cpdf.drawRightString(col_x[6] - 1.5 * mm, text_y, f"{shipping_eur:.2f}")
+        cpdf.drawCentredString(cell_center(col_x[6], col_x[7]), text_y, "0%")
+        cpdf.line(table_left, y - row_h + 1, table_right, y - row_h + 1)
+        for cx in col_x:
+            cpdf.line(cx, y + 1, cx, y - row_h + 1)
+        y -= row_h
+        total_net_dec += shipping_eur
     total_net_dec = total_net_dec.quantize(MONEY_Q, rounding=ROUND_HALF_UP)
     total_tax_dec = Decimal("0.00") if document_vat_rate == 0 else vat23_from_net(total_net_dec)
     total_gross_dec = (total_net_dec + total_tax_dec).quantize(MONEY_Q, rounding=ROUND_HALF_UP)
@@ -8648,6 +8676,7 @@ def invoice_meta_payload(invoice_row: dict):
         "payment_to": invoice_row.get("payment_to") or "",
         "invoice_type": invoice_row.get("invoice_type") or "",
         "currency": invoice_row.get("currency") or invoice_row.get("order_currency") or "PLN",
+        "shipping_cost_eur": invoice_row.get("shipping_cost_eur") or 0,
         "paid": int(invoice_row.get("paid") or 0),
         "paid_at": invoice_row.get("paid_at") or "",
         "buyer_name": invoice_row.get("buyer_name") or "",
