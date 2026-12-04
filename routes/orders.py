@@ -1464,6 +1464,7 @@ def register_routes(context):
 
     @app.post("/orders/<int:order_id>/delete")
     def order_delete(order_id):
+        import gzip
         from contextlib import closing
         from urllib.error import HTTPError
 
@@ -1498,7 +1499,13 @@ def register_routes(context):
                         )
                     except HTTPError as exc:
                         # PostgreSQL keeps orders referenced by portal requests or email history.
-                        if exc.code != 409 or json.loads(exc.read()).get("code") != "23503":
+                        if exc.code != 409:
+                            raise
+                        with exc:
+                            error_body = exc.read()
+                            if exc.headers.get("Content-Encoding", "").strip().lower() == "gzip":
+                                error_body = gzip.decompress(error_body)
+                        if json.loads(error_body).get("code") != "23503":
                             raise
                         if order["status"] not in {"new", "cancelled"}:
                             return "Zamówienie ma powiązaną historię. Otwórz je i użyj anulowania.", 409
