@@ -480,6 +480,11 @@ def register_routes(context):
               </div>
             </form>
           </div>
+          {% if can_view_displays %}
+          <div class="card"><h2>Ekspozytory</h2>
+            <a class="btn" href="{{ url_for('display_stand_customer', customer_id=row['id']) }}">Ekspozytory klienta</a>
+          </div>
+          {% endif %}
         {% endblock %}
         """
         program_form = r"""

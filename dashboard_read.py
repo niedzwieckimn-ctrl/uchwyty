@@ -39,7 +39,7 @@ def build_dashboard_read(
         products_count = int(cur.fetchone()["n"] or 0)
         cur.execute("""SELECT COUNT(*) AS n FROM orders
                        WHERE status IN ('new','packed','packed_partial','confirmed',
-                                        'in_delivery','shipped','partially_shipped')""")
+                                        'in_delivery','shipped','partially_shipped') AND order_type='sale'""")
         current_orders = int(cur.fetchone()["n"] or 0)
         cur.execute("""SELECT COUNT(*) AS n FROM china_packages
                        WHERE status IN ('planned','ordered','shipped','problem')""")
@@ -69,7 +69,7 @@ def build_dashboard_read(
                     ) d ON d.product_id=p.id
                     WHERE COALESCE(p.archived,0)=0""")
         inventory_value_net = float(cur.fetchone()["v"] or 0)
-        cur.execute("SELECT COUNT(*) AS n FROM orders WHERE date(created_at)=date('now','localtime')")
+        cur.execute("SELECT COUNT(*) AS n FROM orders WHERE order_type='sale' AND date(created_at)=date('now','localtime')")
         new_orders = int(cur.fetchone()["n"] or 0)
         cur.execute("""SELECT COUNT(DISTINCT issued.order_id) AS n
                        FROM (
@@ -135,12 +135,12 @@ def build_dashboard_read(
                                (SELECT pr.net_price FROM pricing pr
                                 WHERE TRIM(LOWER(pr.model))=TRIM(LOWER(p.model))
                                 ORDER BY pr.created_at DESC, pr.model DESC LIMIT 1),0) ELSE NULL END,0)),0) AS total_net
-                      FROM (SELECT * FROM orders ORDER BY id DESC LIMIT 8) o
+                      FROM (SELECT * FROM orders WHERE order_type='sale' ORDER BY id DESC LIMIT 8) o
                       LEFT JOIN order_items oi ON oi.order_id=o.id
                       LEFT JOIN products p ON p.id=oi.product_id
                       GROUP BY o.id ORDER BY o.id DESC LIMIT 8""")
         recent_orders = [dict(row) for row in cur.fetchall()]
-        cur.execute("SELECT status,COUNT(*) AS n FROM orders GROUP BY status")
+        cur.execute("SELECT status,COUNT(*) AS n FROM orders WHERE order_type='sale' GROUP BY status")
         status_counts = {str(row["status"] or "").strip().lower(): int(row["n"] or 0)
                          for row in cur.fetchall()}
         status_new = sum(status_counts.get(value, 0) for value in ("new", "pending", "unconfirmed"))

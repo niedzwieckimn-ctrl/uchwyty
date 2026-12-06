@@ -1008,6 +1008,9 @@ def init_db():
     order_cols = {r[1] for r in cur.fetchall()}
     if "qr_data_url" not in order_cols:
         cur.execute("ALTER TABLE orders ADD COLUMN qr_data_url TEXT")
+    if "order_type" not in order_cols:
+        cur.execute("ALTER TABLE orders ADD COLUMN order_type TEXT NOT NULL DEFAULT 'sale' CHECK (order_type IN ('sale','display_stand'))")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_display_reservation_orders ON orders(id) WHERE order_type='display_stand'")
     if "warehouse_issued" not in order_cols:
         cur.execute("ALTER TABLE orders ADD COLUMN warehouse_issued INTEGER NOT NULL DEFAULT 0")
     if "idempotency_key" not in order_cols:
@@ -5550,6 +5553,18 @@ def consume_packing_selection(batch_id: int, invoice_id: int):
 
 def issue_order_stock(cur, order_id: int) -> list[int]:
     """Odejmij pełne zamówienie dokładnie raz w bieżącej transakcji."""
+    from stock_availability import display_reserved_quantities
+    held = display_reserved_quantities(cur)
+    if cur.execute("SELECT 1 FROM orders WHERE id=? AND order_type='display_stand'", (order_id,)).fetchone():
+        raise ValueError("Ekspozytor nie podlega wydaniu")
+    if held and cur.execute("SELECT 1 FROM orders WHERE id=? AND COALESCE(warehouse_issued,0)=0", (order_id,)).fetchone():
+        for product_id, quantity in cur.execute(
+            "SELECT product_id,SUM(qty) FROM order_items WHERE order_id=? GROUP BY product_id", (order_id,)
+        ).fetchall():
+            if product_id in held:
+                row = cur.execute("SELECT qty FROM stock WHERE product_id=?", (product_id,)).fetchone()
+                if not row or quantity > row[0] - held[product_id]:
+                    raise ValueError("Towar zarezerwowany na ekspozytor")
     cur.execute(
         "UPDATE orders SET warehouse_issued=1 WHERE id=? AND COALESCE(warehouse_issued,0)=0",
         (order_id,),
@@ -6140,6 +6155,7 @@ BASE = r"""
       <a class="nav-architects {% if request.endpoint in ['architects_admin', 'architect_admin_profile'] %}active{% endif %}" href="{{ url_for('architects_admin') }}">Architekci</a>
       <a class="nav-searches {% if request.endpoint == 'client_searches' %}active{% endif %}" href="{{ url_for('client_searches') }}">Wyszukiwania</a>
       <a class="nav-stock" href="{{ url_for('stock') }}">Stan magazynu</a>
+      {% if can_view_displays %}<a class="nav-stock" href="{{ url_for('display_stands_index') }}">Ekspozytory</a>{% endif %}
       <a class="nav-remanent" href="{{ url_for('remanent_index') }}">Remanent</a>
       <a class="nav-import" href="{{ url_for('china') }}">Import</a>
       <a class="nav-scan" href="{{ url_for('order_scan') }}">Skan QR</a>
@@ -7988,7 +8004,7 @@ def _send_saved_order_confirmation(order_id: int, force: bool = False) -> dict:
     c = conn()
     try:
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=? LIMIT 1", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale' LIMIT 1", (order_id,))
         row = cur.fetchone()
         if not row:
             return {"ok": False, "error": "Nie znaleziono zamówienia"}
@@ -8337,6 +8353,8 @@ def _api_order_lookup_impl():
         }, timeout=15) or []
         if remote_orders:
             remote_order = remote_orders[0]
+            if remote_order.get("order_type") == "display_stand":
+                return jsonify(ok=False, error="Nie znaleziono zamówienia"), 404
             if to_int(remote_order.get("customer_id"), 0) != to_int(g.client_customer_id, 0):
                 return jsonify(ok=False, error="Brak dostępu"), 403
             redemption = supabase_request("/rest/v1/architect_code_redemptions", params={
@@ -8406,10 +8424,10 @@ def _api_order_lookup_impl():
 
     c = conn()
     cur = c.cursor()
-    cur.execute("SELECT * FROM orders WHERE order_no=? LIMIT 1", (token,))
+    cur.execute("SELECT * FROM orders WHERE order_no=? AND order_type='sale' LIMIT 1", (token,))
     o = cur.fetchone()
     if not o:
-        cur.execute("SELECT * FROM orders ORDER BY id DESC")
+        cur.execute("SELECT * FROM orders WHERE order_type='sale' ORDER BY id DESC")
         all_orders = cur.fetchall()
         for row in all_orders:
             if canonical_order_no(row["id"], row["created_at"], row["order_no"]) == norm(token):
@@ -8433,7 +8451,7 @@ def _api_order_lookup_impl():
     order_id = int(order["id"])
     if norm(order.get("status")).lower() in CURRENT_ORDER_STATUSES:
         status_ph = ",".join(["?"] * len(CURRENT_ORDER_STATUSES))
-        cur.execute(f"SELECT id FROM orders WHERE LOWER(COALESCE(status,'')) IN ({status_ph}) AND id<=? ORDER BY id", (*sorted(CURRENT_ORDER_STATUSES), order_id))
+        cur.execute(f"SELECT id FROM orders WHERE LOWER(COALESCE(status,'')) IN ({status_ph}) AND order_type='sale' AND id<=? ORDER BY id", (*sorted(CURRENT_ORDER_STATUSES), order_id))
         scoped_order_ids = [int(r["id"]) for r in cur.fetchall()]
         if scoped_order_ids:
             sph = ",".join(["?"] * len(scoped_order_ids))
@@ -8446,6 +8464,8 @@ def _api_order_lookup_impl():
             seq_items = cur.fetchall()
 
             product_ids = {int(r["product_id"]) for r in seq_items}
+            from stock_availability import display_reserved_quantities
+            held = display_reserved_quantities(cur)
             pool_stock = {}
             pool_delivery = {}
             if product_ids:
@@ -8466,7 +8486,8 @@ def _api_order_lookup_impl():
                 """, tuple(product_ids))
                 for pr in cur.fetchall():
                     pid = int(pr["product_id"])
-                    pool_stock[pid] = int(pr["stock_qty"])
+                    stock_qty = int(pr["stock_qty"])
+                    pool_stock[pid] = max(0, stock_qty - held[pid]) if pid in held else stock_qty
                     pool_delivery[pid] = int(pr["in_delivery_qty"])
 
             item_alloc = {}
@@ -8563,6 +8584,8 @@ def _api_client_order_pdf_impl(order_id: int, retail_prices: bool = False):
         }, timeout=15) or []
         if remote_orders:
             remote_order = remote_orders[0]
+            if remote_order.get("order_type") == "display_stand":
+                return jsonify(ok=False, error="Nie znaleziono zamówienia"), 404
             if to_int(remote_order.get("customer_id"), 0) != to_int(g.client_customer_id, 0):
                 return jsonify(ok=False, error="Brak dostępu"), 403
             redemption = supabase_request("/rest/v1/architect_code_redemptions", params={
@@ -8608,7 +8631,7 @@ def _api_client_order_pdf_impl(order_id: int, retail_prices: bool = False):
     c = conn()
     try:
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=? LIMIT 1", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale' LIMIT 1", (order_id,))
         row = cur.fetchone()
         if not row:
             return jsonify(ok=False, error="Nie znaleziono zamówienia"), 404
@@ -9483,6 +9506,8 @@ if "client_searches_v2" in globals():
 
 import shipments_page as _shipments_page
 _shipments_page.register_routes(app, _amendment_sys.modules[__name__])
+import display_stands as _display_stands
+_display_stands.register_routes(app, _amendment_sys.modules[__name__])
 
 import remanent as _remanent
 _remanent.register_routes(app, {"conn": conn, "BASE_URL": BASE_URL, "DB_PATH": DB_PATH})

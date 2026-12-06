@@ -29,8 +29,8 @@ def enrich_sample_availability(remote, samples):
     stock = {}
     if ids:
         try:
-            rows = remote('/rest/v1/stock',params={'select':'product_id,qty',
-                'product_id':'in.('+','.join(map(str,ids))+')','limit':len(ids)},timeout=15)
+            rows = remote('/rest/v1/rpc/architect_sample_available_stock', method='POST',
+                          payload={'p_products':ids}, timeout=15)
             if not isinstance(rows,list): raise ValueError('Stock unavailable')
             stock = {int(row['product_id']):int(row['qty']) for row in rows if row.get('qty') is not None}
         except Exception:

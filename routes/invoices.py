@@ -1,6 +1,7 @@
 """Mechanically extracted Flask routes; business logic is unchanged."""
 
 from pathlib import Path
+from stock_availability import display_reserved_quantities
 from orderchamp_invoice import saved_tax_context
 
 INVOICES_LIST_TEMPLATE = (Path(__file__).resolve().parent.parent / "templates" / "invoices_list.html").read_text(encoding="utf-8")
@@ -89,7 +90,7 @@ def register_routes(context):
             )
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         if not o:
             c.close()
@@ -136,7 +137,7 @@ def register_routes(context):
               SELECT *
               FROM orders
               WHERE LOWER(COALESCE(customer_email,'')) = ?
-                AND order_no NOT LIKE 'OC-%'
+                AND order_type='sale' AND order_no NOT LIKE 'OC-%'
                 AND LOWER(COALESCE(status,'')) IN ({status_ph})
               ORDER BY created_at DESC, id DESC
             """, (customer_email_key, *sorted(CURRENT_ORDER_STATUSES)))
@@ -150,7 +151,7 @@ def register_routes(context):
             abort(409, description="Wystaw fakturę dla jednego zamówienia Orderchamp osobno.")
         if missing_packing_ids:
             packing_ph = ",".join(["?"] * len(missing_packing_ids))
-            cur.execute(f"SELECT * FROM orders WHERE id IN ({packing_ph})", tuple(sorted(missing_packing_ids)))
+            cur.execute(f"SELECT * FROM orders WHERE id IN ({packing_ph}) AND order_type='sale'", tuple(sorted(missing_packing_ids)))
             extra_orders = [dict(r) for r in cur.fetchall()]
             if any(str(r.get('order_no') or '').startswith('OC-') for r in extra_orders):
                 c.close()
@@ -207,9 +208,10 @@ def register_routes(context):
         invoice_from_packing = bool(packing_qty_by_item)
 
         invoice_stock_pool = {}
+        held = display_reserved_quantities(cur)
         for it in items:
             pid = int(it.get("product_id") or 0)
-            invoice_stock_pool.setdefault(pid, max(0, int(it.get("stock_qty") or 0)))
+            invoice_stock_pool.setdefault(pid, max(0, int(it.get("stock_qty") or 0) - held.get(pid,0)))
             if invoice_from_packing:
                 suggested_qty = min(
                     int(it.get("remaining_qty") or 0),

@@ -1699,7 +1699,7 @@ def _order_totals(db: sqlite3.Connection, order_id: int) -> dict[str, dict[str, 
 def _order_filter(data: Mapping[str, Any]) -> tuple[str | None, str | None, list[str], list[Any]]:
     """Build the same date and status predicates for order reads and aggregates."""
     start, end = _date_bounds(data)
-    clauses, params = ["1=1"], []
+    clauses, params = ["o.order_type='sale'"], []
     if data.get("customer_id"):
         clauses.append("o.customer_id=?"); params.append(int(data["customer_id"]))
     status = str(data.get("status") or "").strip().casefold()
@@ -1819,13 +1819,13 @@ def _orders_get(data, actor, correlation_id, transaction_connection=None):
             raise ControlledOperationError("IDENTIFIER_REQUIRED", "Podaj dokładnie jedno: id, number albo latest=true", status=DENIED)
         if data.get("latest") is True:
             if data.get("customer_id"):
-                row = db.execute("SELECT * FROM orders WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 1",
+                row = db.execute("SELECT * FROM orders WHERE customer_id=? AND order_type='sale' ORDER BY created_at DESC,id DESC LIMIT 1",
                                  (int(data["customer_id"]),)).fetchone()
             else:
-                row = db.execute("SELECT * FROM orders ORDER BY created_at DESC,id DESC LIMIT 1").fetchone()
+                row = db.execute("SELECT * FROM orders WHERE order_type='sale' ORDER BY created_at DESC,id DESC LIMIT 1").fetchone()
         else:
             row = _resolve_by_id_or_number(db, "orders", data, "order_no")
-        if row is None: raise ControlledOperationError("ORDER_NOT_FOUND", "Nie znaleziono zamówienia", status=NOOP)
+        if row is None or row["order_type"] != "sale": raise ControlledOperationError("ORDER_NOT_FOUND", "Nie znaleziono zamówienia", status=NOOP)
         record = {"id": int(row["id"]), "order_number": row["order_no"], "customer_id": row["customer_id"],
                   "customer_name": row["customer_name"], "status": row["status"], "note": row["note"],
                   "created_at": row["created_at"], "currency": str(row["currency"] or "PLN").upper(),
@@ -2263,8 +2263,8 @@ def _customers_get(data, actor, correlation_id, transaction_connection=None):
         if row is None: raise ControlledOperationError("CUSTOMER_NOT_FOUND", "Nie znaleziono klienta", status=NOOP)
         record = {"id": int(row["id"]), "name": row["name"], "nip": row["nip"],
                   "language": row["language"], "price_list": row["price_list"]}
-        record["order_count"] = int(db.execute("SELECT COUNT(*) FROM orders WHERE customer_id=?", (row["id"],)).fetchone()[0])
-        last_order = db.execute("SELECT id,order_no,status,created_at,currency FROM orders WHERE customer_id=? ORDER BY created_at DESC,id DESC LIMIT 1", (row["id"],)).fetchone()
+        record["order_count"] = int(db.execute("SELECT COUNT(*) FROM orders WHERE customer_id=? AND order_type='sale'", (row["id"],)).fetchone()[0])
+        last_order = db.execute("SELECT id,order_no,status,created_at,currency FROM orders WHERE customer_id=? AND order_type='sale' ORDER BY created_at DESC,id DESC LIMIT 1", (row["id"],)).fetchone()
         record["last_order"] = ({"id": int(last_order["id"]), "order_number": last_order["order_no"],
                                  "status": last_order["status"], "created_at": last_order["created_at"],
                                  "currency": str(last_order["currency"] or "PLN").upper(),
@@ -2287,7 +2287,7 @@ def _sales_summary(data, actor, correlation_id, transaction_connection=None):
     db = transaction_connection or _factory()()
     try:
         start, end = _date_bounds(data, default_period="this_month")
-        order_where, order_params = ["1=1"], []
+        order_where, order_params = ["o.order_type='sale'"], []
         invoice_where, invoice_params = ["COALESCE(i.publication_state,'complete')='complete'"], []
         if start:
             order_where.append("SUBSTR(TRIM(o.created_at),1,10)>=?"); order_params.append(start)

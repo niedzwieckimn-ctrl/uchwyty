@@ -2,6 +2,8 @@
 
 import re
 
+from stock_availability import display_reserved_quantities
+
 ISSUABLE_ORDER_STATUSES = frozenset({
     "new", "pending", "unconfirmed", "confirmed", "packed",
     "packed_partial", "partially_shipped",
@@ -30,13 +32,14 @@ def calculate_fulfillment_readiness(db):
       JOIN order_items oi ON oi.order_id=o.id
       LEFT JOIN products p ON p.id=oi.product_id
       WHERE LOWER(COALESCE(o.status,'')) IN ({status_ph})
-        AND COALESCE(o.warehouse_issued,0)=0
+        AND o.order_type='sale' AND COALESCE(o.warehouse_issued,0)=0
       GROUP BY o.id, oi.product_id
       HAVING required_qty > 0
       ORDER BY o.created_at, o.id, oi.product_id
     """, tuple(sorted(ISSUABLE_ORDER_STATUSES))).fetchall()
+    held = display_reserved_quantities(db)
     stock_pool = {
-        int(row["product_id"]): max(0, int(row["qty"] or 0))
+        int(row["product_id"]): max(0, int(row["qty"] or 0) - held.get(int(row["product_id"]),0))
         for row in db.execute("SELECT product_id, MAX(0, COALESCE(qty,0)) AS qty FROM stock").fetchall()
     }
     grouped = {}
@@ -89,7 +92,7 @@ def customer_shipping_options(db, customer, limit=20):
     status_ph = ",".join("?" for _ in ISSUABLE_ORDER_STATUSES)
     names = [str(row[0] or "").strip() for row in db.execute(
         f"SELECT DISTINCT customer_name FROM orders WHERE LOWER(COALESCE(status,'')) IN ({status_ph}) "
-        "AND COALESCE(warehouse_issued,0)=0", tuple(sorted(ISSUABLE_ORDER_STATUSES))
+        "AND order_type='sale' AND COALESCE(warehouse_issued,0)=0", tuple(sorted(ISSUABLE_ORDER_STATUSES))
     ).fetchall()]
     query_words = re.findall(r"\w+", query)
     matches = sorted({name for name in names if
@@ -113,7 +116,7 @@ def customer_shipping_options(db, customer, limit=20):
       JOIN order_items oi ON oi.order_id=o.id
       LEFT JOIN products p ON p.id=oi.product_id
       WHERE o.customer_name=? AND LOWER(COALESCE(o.status,'')) IN ({status_ph})
-        AND COALESCE(o.warehouse_issued,0)=0
+        AND o.order_type='sale' AND COALESCE(o.warehouse_issued,0)=0
       GROUP BY o.id,oi.product_id
       HAVING remaining_qty>0
       ORDER BY o.created_at,o.id,oi.product_id
@@ -129,7 +132,8 @@ def customer_shipping_options(db, customer, limit=20):
                  for row in db.execute(
                      f"SELECT product_id,qty FROM stock WHERE product_id IN ({placeholders})",
                      product_ids).fetchall()}
-    pool = dict(stock)
+    held = display_reserved_quantities(db)
+    pool = {pid: max(0, qty - held.get(pid,0)) for pid, qty in stock.items()}
     orders = []
     for row in selected:
         order_id = int(row["id"])

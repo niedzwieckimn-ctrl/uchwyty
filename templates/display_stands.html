@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% macro hidden(op, stand=none) %}
+<input type="hidden" name="operation" value="{{ op }}">
+<input type="hidden" name="request_id" value="{{ token() }}">
+{% if stand %}<input type="hidden" name="stand_id" value="{{ stand.id }}">
+<input type="hidden" name="version" value="{{ stand.version }}">{% endif %}
+{% endmacro %}
+{% macro metadata(stand=none) %}
+<div class="display-form">
+<label>Nazwa<input name="name" required maxlength="160" value="{{ stand.name if stand else '' }}"></label>
+<label>Wartość konstrukcji (PLN)<input type="number" min="0" step="0.01" name="construction_value" required value="{{ stand.construction_value if stand else '' }}"></label>
+<label>Opis<textarea name="description">{{ stand.description if stand else '' }}</textarea></label>
+<label>Uwagi<textarea name="notes">{{ stand.notes if stand else '' }}</textarea></label>
+</div>
+{% endmacro %}
+{% macro document_fields(heading='Stan techniczny') %}
+<div class="display-form">
+<label>Data<input name="date" type="date" required value="{{ today }}"></label>
+<label>Miejsce operacji<input name="place" required maxlength="300"></label>
+<label>{{ heading }}<textarea name="condition" required></textarea></label>
+<label>Uwagi do protokołu<textarea name="note"></textarea></label>
+<label>Język protokołu<select name="language" data-protocol-language>
+{% for lang in languages %}<option value="{{lang}}">{{ lang|upper }}</option>{% endfor %}
+</select></label>
+</div>
+{% endmacro %}
+{% macro quantities(contents, mode) %}
+<div class="display-table"><table>
+<thead><tr><th>SKU</th><th>{{ 'Zablokowane / brak' if mode=='resolve' else 'Zamontowano' }}</th>
+<th>{{ 'Dopuść do sprzedaży' if mode=='resolve' else 'Pełnowartościowe' }}</th>
+{% if mode!='resolve' %}<th>Uszkodzone</th>{% endif %}
+{% if mode!='resolve' %}<th>Brak</th>{% endif %}</tr></thead>
+<tbody>{% for line in contents if mode=='resolve' and (line.damaged or line.missing) %}
+<tr><td>{{line.sku}}<input type="hidden" name="existing_product" value="{{line.product_id}}"></td>
+<td>{{line.damaged}} / {{line.missing}}</td>
+<td><input aria-label="Dopuść {{line.sku}}" type="number" name="good_{{line.product_id}}" min="0" max="{{line.damaged + line.missing}}" placeholder="0"></td></tr>
+{% endfor %}
+{% for line in contents if line.mounted and mode!='resolve' %}
+<tr><td>{{line.sku}}<input type="hidden" name="existing_product" value="{{line.product_id}}"></td><td>{{line.mounted}}</td>
+{% for key,label in [('good','Pełnowartościowe'),('damaged','Uszkodzone'),('missing','Brak')] %}
+<td><input aria-label="{{label}} {{line.sku}}" type="number" name="{{key}}_{{line.product_id}}" min="0" max="{{line.mounted}}" placeholder="0"></td>
+{% endfor %}</tr>{% endfor %}</tbody></table></div>
+{% endmacro %}
+{% block content %}
+<style>
+.display-form,.display-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px;margin:12px 0}
+.display-form label{display:grid;gap:4px;align-content:start}.display-form input,.display-form textarea,.display-form select{width:100%;box-sizing:border-box}
+.display-card details{padding:10px 0;border-bottom:1px solid #dfe5ef}.display-card summary{cursor:pointer;font-weight:700}
+.display-table{overflow:auto}.display-table table{min-width:560px}.display-table input[type=number]{max-width:95px}
+.display-photo{width:190px;height:135px;object-fit:contain}.display-thumb{width:52px;height:40px;object-fit:contain;vertical-align:middle}
+.display-metrics div{padding:12px;background:#eef3fb;border-radius:12px}.display-metrics b{display:block;font-size:1.2em}
+</style>
+<div class="card flex"><h1 style="margin:0">Ekspozytory</h1>
+{% if section!='index' %}<a class="btn right" href="{{url_for('display_stands_index')}}">Lista ekspozytorów</a>{% endif %}</div>
+{% if section=='error' %}
+<div class="card" role="alert">{{message}}{% if stand_id %} <a href="{{url_for('display_stand_detail',stand_id=stand_id)}}">Wróć do ekspozytora</a>{% endif %}</div>
+{% if retry_fields %}<div class="card"><form method="post" action="{{url_for('display_stand_write')}}">
+{% for key,value in retry_fields %}<input type="hidden" name="{{key}}" value="{{value}}">{% endfor %}
+<button class="btn primary">Ponów tę samą operację</button></form></div>{% endif %}
+{% elif section=='index' %}
+<div class="card">
+<div class="display-metrics">
+<div>Wszystkie<b>{{stands|length}}</b></div>
+<div>U dystrybutorów<b>{{stands|selectattr('status','equalto','assigned')|list|length}}</b></div>
+<div>W przygotowaniu<b>{{stands|selectattr('status','equalto','preparing')|list|length}}</b></div>
+<div>Zamontowane uchwyty<b>{{items|sum(attribute='mounted')}} szt.</b></div>
+<div>Wartość zapasów własnych<b>{{stock_value.total}} PLN</b>
+<small>Magazyn główny: {{stock_value.main}} PLN · Ekspozytory: {{stock_value.displays}} PLN</small>
+{% if stock_value.unknown %}<p>Wycena częściowa. Brak danych kosztowych dla {{stock_value.unknown}} SKU.</p>{% endif %}</div>
+<div>Wartość konstrukcji<b>{{money(stands|sum(attribute='construction_value'))}} PLN</b></div>
+<div>Wartość powierzonego mienia
+{% set assigned_ids=stands|selectattr('status','equalto','assigned')|map(attribute='id')|list %}
+{% set assigned=namespace(items=[]) %}
+{% for line in items if line.stand_id in assigned_ids %}{% set assigned.items=assigned.items+[line] %}{% endfor %}
+<b>{{money(stands|selectattr('status','equalto','assigned')|sum(attribute='construction_value'))+holdings(assigned.items)}} PLN</b></div>
+<div>Brak podpisanego protokołu<b>{{missing_signatures|length}}</b></div>
+</div>
+{% set assigned_groups=stands|selectattr('status','equalto','assigned')|list %}
+{% if assigned_groups %}
+<h3>Rozmieszczenie według kraju i dystrybutora</h3>
+{% for country, group in assigned_groups|groupby('country') %}
+<p><b>{{country}} · {{group|length}}</b>
+{% for name, clients in group|groupby('customers.name',default='—') %}
+ · {{name}} ({{clients|length}})
+{% endfor %}</p>
+{% endfor %}{% endif %}
+<div class="display-table"><table>
+<thead><tr><th>Ekspozytor</th><th>Status</th><th>Dystrybutor</th><th>Kraj</th><th>Adres ekspozycji</th></tr></thead>
+<tbody>{% for x in stands %}
+<tr><td><a href="{{url_for('display_stand_detail',stand_id=x.id)}}">{{number('EXP',x.id)}} · {{x.name}}</a></td><td>{{statuses[x.status]}}</td>
+<td>{{x.customers.name if x.customers else '—'}}</td><td>{{x.country or '—'}}</td><td>{{x.location or '—'}}</td></tr>
+{% else %}<tr><td colspan="5">Brak ekspozytorów.</td></tr>{% endfor %}</tbody></table></div>
+{% if missing_signatures %}<h3>Protokoły bez podpisu</h3><ul>{% for x in missing_signatures %}
+<li><a href="{{url_for('display_stand_detail',stand_id=x.stand_id)}}#event-{{x.id}}">{{number('PEXP',x.id)}} · {{number('EXP',x.stand_id)}}</a></li>{% endfor %}</ul>{% endif %}
+</div>
+{% if can_edit %}
+<div class="card"><h2>Nowy ekspozytor</h2>
+<form method="post" action="{{url_for('display_stand_write')}}">
+{{hidden('create')}}{{metadata()}}
+<label>Kopiuj zamontowane produkty<select name="copy_from"><option value="">Bez kopiowania</option>
+{% for x in stands %}<option value="{{x.id}}">{{number('EXP',x.id)}} · {{x.name}}</option>{% endfor %}
+</select></label><p><button class="btn primary">Utwórz ekspozytor</button></p></form></div>{% endif %}
+{% elif section=='detail' %}
+<div class="card display-card">
+<h2>{{number('EXP',stand.id)}} · {{stand.name}}</h2>
+<p>{{statuses[stand.status]}}{% if stand.location %} · {{stand.location}} · {{stand.country}} · {{stand.handed_on}}{% endif %}</p>
+{% for c in customers if c.id==stand.customer_id %}<p>Dystrybutor: <a href="{{url_for('display_stand_customer',customer_id=c.id)}}">{{c.name}}</a></p>{% endfor %}
+{% if files|selectattr('kind','equalto','photo')|list %}<img class="display-photo" src="{{url_for('display_stand_file',stand_id=stand.id,kind='photo')}}" alt="{{stand.name}}">{% endif %}
+{% if stand.description %}<p>{{stand.description}}</p>{% endif %}
+{% if stand.notes %}<p>{{stand.notes}}</p>{% endif %}
+<div class="display-metrics"><div>Konstrukcja<b>{{money(stand.construction_value)}} PLN</b></div>
+<div>Wyposażenie i mienie do rozliczenia<b>{{holdings(contents)}} PLN</b></div>
+<div>Wartość całkowita<b>{{money(stand.construction_value)+holdings(contents)}} PLN</b></div></div>
+{% if can_manage_files %}<details><summary>Zdjęcie ekspozytora</summary>
+<form method="post" action="{{url_for('display_stand_upload',stand_id=stand.id)}}" enctype="multipart/form-data">
+<input type="hidden" name="kind" value="photo"><input aria-label="Zdjęcie" type="file" name="document" required accept="image/png,image/jpeg">
+<button class="btn">Zapisz zdjęcie</button></form></details>{% endif %}
+{% if can_edit and stand.status!='retired' %}
+<details><summary>Zmień dane ekspozytora</summary>
+<form method="post" action="{{url_for('display_stand_write')}}">{{hidden('edit',stand)}}{{metadata(stand)}}<button class="btn">Zapisz dane</button></form>
+</details>
+{% if stand.status!='assigned' %}
+<details><summary>Zmień status</summary>
+<form method="post" action="{{url_for('display_stand_write')}}">{{hidden('status',stand)}}
+<label>Status<select name="status">
+{% for value in ['preparing','ready','service','retired'] %}<option value="{{value}}">{{statuses[value]}}</option>{% endfor %}
+</select></label><button class="btn">Zapisz status</button></form></details>{% endif %}
+{% endif %}
+</div>
+<div class="card display-card">
+<h2>Wyposażenie</h2>
+<div class="display-table"><table><thead><tr><th>Produkt</th><th>Wykończenie</th><th>Rozstaw</th><th>Zamontowano</th><th>Uszkodzone</th><th>Brak</th><th>Wartość / szt.</th></tr></thead>
+<tbody>{% for line in contents %}<tr><td>{% if images.get(line.product_id) %}<img class="display-thumb" loading="lazy" src="{{url_for('inventory_image',image_id=images[line.product_id])}}" alt="">{% endif %}
+<b>{{line.sku}}</b> · {{line.model or line.name}}</td><td>{{line.finish or '—'}}</td><td>{{line.spacing or '—'}}</td>
+<td>{{line.mounted}}</td><td>{{line.damaged}}</td><td>{{line.missing}}</td><td>{{money(line.custody_unit_value)}} PLN</td></tr>
+{% else %}<tr><td colspan="7">Brak wyposażenia.</td></tr>{% endfor %}</tbody></table></div>
+{% if can_edit and stand.status!='retired' %}
+<details><summary>Dodaj, zwróć lub wymień produkty</summary>
+<form method="post" action="{{url_for('display_stand_write')}}">{{hidden('change',stand)}}{{quantities(contents,'change')}}
+<div class="display-form">
+{% with item_heading="Dodaj uchwyty do ekspozytora", show_available=true %}
+{% include "order_product_picker.html" %}
+{% endwith %}
+<label>Wartość powierzona / szt. (PLN)<input name="unit_value" type="number" min="0" step="0.01"></label>
+<label>Wykończenie<input name="finish" maxlength="100"></label><label>Rozstaw<input name="spacing" maxlength="100"></label>
+</div>{{document_fields()}}<button class="btn primary">Zapisz zmianę i pobierz protokół</button></form>
+</details>
+{% if contents|sum(attribute='damaged') or contents|sum(attribute='missing') %}
+<details><summary>Rozlicz produkty uszkodzone lub brakujące</summary><form method="post" action="{{url_for('display_stand_write')}}">
+{{hidden('resolve',stand)}}{{quantities(contents,'resolve')}}{{document_fields('Stan i uzasadnienie decyzji')}}
+<button class="btn">Zapisz decyzję i pobierz protokół</button></form></details>{% endif %}
+{% if stand.status in ('ready','returned') %}
+<details><summary>Przekaż ekspozytor</summary>
+<form method="post" action="{{url_for('display_stand_write')}}" id="handover-form">
+{{hidden('handover',stand)}}<div class="display-form">
+<label>Dystrybutor<select name="customer_id" id="display-customer" required><option value="">Wybierz dystrybutora</option>
+{% for c in customers %}<option value="{{c.id}}" data-address="{{c.address or ''}}" data-language="{{c.language or 'pl'}}">{{c.name}}</option>{% endfor %}</select></label>
+<label>Adres użytkowania<textarea name="location" required></textarea></label>
+<label>Kod kraju<input name="country" required pattern="[A-Za-z]{2}" maxlength="2" placeholder="PL"></label>
+</div>{{document_fields()}}
+<label><input type="checkbox" name="complete" value="yes" required> Potwierdzam kompletność wyposażenia i adres</label>
+<label>Warunki protokołu<textarea name="terms" rows="9" style="width:100%" required>{{terms.pl}}</textarea></label>
+<button class="btn primary">Zapisz przekazanie i pobierz protokół</button></form></details>
+{% elif stand.status=='assigned' %}
+<details><summary>Zwrot całego ekspozytora</summary><form method="post" action="{{url_for('display_stand_write')}}">
+{{hidden('return',stand)}}{{quantities(contents,'return')}}{{document_fields()}}
+<button class="btn primary">Zapisz zwrot i pobierz protokół</button></form></details>{% endif %}
+{% endif %}
+</div>
+<div class="card display-card"><h2>Historia</h2>
+{% for e in events %}
+<div id="event-{{e.id}}" style="padding:12px 0;border-bottom:1px solid #dfe5ef">
+<b>{{operations[e.operation]}}</b> · {{e.created_at}} · <small>{{e.actor_id}}</small>
+{% if e.snapshot.customer.name %}<p>{{e.snapshot.customer.name}} · {{e.snapshot.stand.location or e.snapshot.previous_location}}</p>{% endif %}
+{% if e.document_type %}
+<a class="btn" href="{{url_for('display_stand_file',stand_id=stand.id,kind='protocol',event_id=e.id)}}">{{number('PEXP',e.id)}} PDF</a>
+{% if files|selectattr('kind','equalto','signed')|selectattr('event_id','equalto',e.id)|list %}
+<a class="btn" href="{{url_for('display_stand_file',stand_id=stand.id,kind='signed',event_id=e.id)}}">Podpisany protokół</a>
+{% elif can_manage_files %}
+<form method="post" action="{{url_for('display_stand_upload',stand_id=stand.id)}}" enctype="multipart/form-data" style="margin-top:8px">
+<input type="hidden" name="kind" value="signed"><input type="hidden" name="event_id" value="{{e.id}}">
+<input type="file" aria-label="Podpisany protokół" name="document" required accept="application/pdf,image/png,image/jpeg">
+<button class="btn">Załącz podpisany protokół</button></form>
+{% endif %}{% endif %}</div>
+{% else %}<p>Brak operacji.</p>{% endfor %}</div>
+<script>
+const handover = document.getElementById('handover-form');
+if (handover) {
+  const language = handover.elements.language;
+  const termsField = handover.elements.terms;
+  const defaultTerms = {{ terms|tojson }};
+  handover.elements.customer_id.addEventListener('change', event => {
+    const customer = event.target.selectedOptions[0];
+    handover.elements.location.value = customer.dataset.address || '';
+    language.value = language.querySelector('option[value="' + customer.dataset.language + '"]') ? customer.dataset.language : 'pl';
+    termsField.value = defaultTerms[language.value];
+  });
+  language.addEventListener('change', () => { termsField.value = defaultTerms[language.value]; });
+}
+</script>
+{% elif section=='customer' %}
+{% if can_edit %}
+<div class="card"><h2>Nowy ekspozytor klienta</h2>
+<form method="post" action="{{url_for('display_stand_write')}}">
+{{hidden('create')}}{{metadata()}}
+<input type="hidden" name="customer_id" value="{{customer.id}}">
+{% with item_heading="Dodaj uchwyty do ekspozytora", show_available=true %}
+{% include "order_product_picker.html" %}
+{% endwith %}
+<label>Wartość powierzona / szt. (PLN)<input name="unit_value" type="number" min="0" step="0.01"></label>
+<p><button class="btn primary">Zapisz ekspozytor</button></p></form></div>
+{% endif %}
+
+<div class="card"><h2>{{customer.name}}</h2>
+<h3>Aktualne ekspozytory</h3><ul>{% for x in stands %}<li><a href="{{url_for('display_stand_detail',stand_id=x.id)}}">{{number('EXP',x.id)}} · {{x.name}}</a> · {{x.location}}</li>
+{% else %}<li>Brak przypisanych ekspozytorów.</li>{% endfor %}</ul>
+<h3>Historia przekazań i zmian</h3><ul>{% for e in events %}<li>{{e.created_at}} · {{operations[e.operation]}} · <a href="{{url_for('display_stand_file',stand_id=e.stand_id,kind='protocol',event_id=e.id)}}">{{number('PEXP',e.id)}}</a></li>
+{% else %}<li>Brak protokołów.</li>{% endfor %}</ul></div>
+{% endif %}
+{% endblock %}

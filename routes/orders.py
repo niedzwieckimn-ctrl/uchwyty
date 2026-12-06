@@ -2,6 +2,10 @@
 
 import architect_order_email
 
+from stock_availability import display_reserved_quantities
+from order_write import selected_product_quantities
+
+
 def register_routes(context):
     globals().update(context)
     import sys
@@ -124,7 +128,7 @@ def register_routes(context):
             SUM(CASE WHEN COALESCE(warehouse_issued,0)=0
               AND LOWER(COALESCE(status,'')) NOT IN ('in_delivery','issued','completed','cancelled')
               THEN 1 ELSE 0 END) AS to_issue_count
-          FROM orders
+          FROM orders WHERE order_type='sale'
         """)
         stats_row = cur.fetchone()
         order_stats = {
@@ -133,7 +137,7 @@ def register_routes(context):
             "to_issue": int(stats_row["to_issue_count"] or 0),
         }
 
-        where_parts = []
+        where_parts = ["o.order_type='sale'"]
         params = []
 
         if tab == "new":
@@ -197,7 +201,7 @@ def register_routes(context):
         visible_open_ids = sorted([r["id"] for r in rows if int(r.get("warehouse_issued") or 0) == 0 and norm(r["status"]).lower() in CURRENT_ORDER_STATUSES])
         if visible_open_ids:
             status_ph = ",".join(["?"] * len(CURRENT_ORDER_STATUSES))
-            cur.execute(f"SELECT id FROM orders WHERE COALESCE(warehouse_issued,0)=0 AND LOWER(COALESCE(status,'')) IN ({status_ph}) AND id<=? ORDER BY id", (*sorted(CURRENT_ORDER_STATUSES), visible_open_ids[-1]))
+            cur.execute(f"SELECT id FROM orders WHERE COALESCE(warehouse_issued,0)=0 AND LOWER(COALESCE(status,'')) IN ({status_ph}) AND order_type='sale' AND id<=? ORDER BY id", (*sorted(CURRENT_ORDER_STATUSES), visible_open_ids[-1]))
             open_order_ids = [int(r["id"]) for r in cur.fetchall()]
 
             ph = ",".join(["?"] * len(open_order_ids))
@@ -223,6 +227,7 @@ def register_routes(context):
                 product_ids.add(pid)
 
             pool_stock = {}
+            held = display_reserved_quantities(cur)
             pool_delivery = {}
             if product_ids:
                 pph = ",".join(["?"] * len(product_ids))
@@ -242,7 +247,8 @@ def register_routes(context):
                 """, tuple(product_ids))
                 for pr in cur.fetchall():
                     pid = int(pr["product_id"])
-                    pool_stock[pid] = int(pr["stock_qty"])
+                    stock_qty = int(pr["stock_qty"])
+                    pool_stock[pid] = max(0, stock_qty - held[pid]) if pid in held else stock_qty
                     pool_delivery[pid] = int(pr["in_delivery_qty"])
 
             has_shortage = {oid: 0 for oid in open_order_ids}
@@ -454,37 +460,9 @@ def register_routes(context):
 
               <div class="line"></div>
 
-              <div class="flex">
-                <h2 style="margin:0;">Pozycje zamĂłwienia</h2>
-                <button class="btn" onclick="addItemRow(); return false;">+ Dodaj pozycjÄ™</button>
-              </div>
-
-              <div id="itemsContainer" style="margin-top:10px;"></div>
-
-              <template id="itemRowTpl">
-                <div class="items-row card" style="margin:10px 0;">
-                  <div>
-                    <label class="muted small">Produkt (SKU)</label>
-                    <select name="product_id[]" onchange="refreshStock(this.value, this.dataset.stockTarget)" data-stock-target="">
-                      <option value="">-- wybierz --</option>
-                      {% for p in products %}
-                        <option value="{{ p['id'] }}">{{ p['sku'] }}{% if p['model'] %} â€˘ {{ p['model'] }}{% endif %}{% if p['name'] %} â€˘ {{ p['name'] }}{% endif %}</option>
-                      {% endfor %}
-                    </select>
-                  </div>
-                  <div>
-                    <label class="muted small">IloĹ›Ä‡</label>
-                    <input name="qty[]" value="1">
-                  </div>
-                  <div>
-                    <label class="muted small">Stan</label>
-                    <div class="badge" id="">-</div>
-                  </div>
-                  <div class="flex" style="align-items:flex-end;">
-                    <button class="btn danger" onclick="removeRow(this); return false;">UsuĹ„</button>
-                  </div>
-                </div>
-              </template>
+              {% with item_heading="Pozycje zamówienia" %}
+                {% include "order_product_picker.html" %}
+              {% endwith %}
 
               <div class="line"></div>
               <button class="btn primary" type="submit">Zapisz zamĂłwienie</button>
@@ -493,26 +471,6 @@ def register_routes(context):
           </div>
 
     <script>
-    // po dodaniu wiersza trzeba podpiÄ…Ä‡ ID na badge (stan)
-    function addItemRow(){
-      const tpl = document.getElementById("itemRowTpl");
-      const container = document.getElementById("itemsContainer");
-      const node = tpl.content.cloneNode(true);
-
-      // znajdĹş select i badge w nowo wstawionym wierszu
-      const wrap = node.querySelector(".items-row");
-      const select = wrap.querySelector("select");
-      const badge = wrap.querySelector(".badge");
-
-      const id = "stock_" + Math.random().toString(36).slice(2);
-      badge.id = id;
-      select.dataset.stockTarget = id;
-
-      container.appendChild(node);
-    }
-
-    addItemRow(); // startowo 1 pozycja
-
     const customersData = {{ customers_json|safe }};
     function fillCustomer(customerId){
       if(!customerId || !customersData[customerId]) return;
@@ -559,15 +517,7 @@ def register_routes(context):
         customer_email = norm(request.form.get("customer_email"))
         note = norm(request.form.get("note"))
 
-        product_ids = request.form.getlist("product_id[]")
-        qtys = request.form.getlist("qty[]")
-
-        items = []
-        for pid, q in zip(product_ids, qtys):
-            pid = to_int(pid, 0)
-            qty = to_int(q, 0)
-            if pid > 0 and qty > 0:
-                items.append((pid, qty))
+        items = selected_product_quantities(request.form, to_int)
 
         if not items:
             return "Dodaj minimum 1 pozycjÄ™", 400
@@ -786,7 +736,7 @@ def register_routes(context):
         maybe_pull_shared_from_supabase()
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         if not o:
             c.close()
@@ -848,7 +798,7 @@ def register_routes(context):
                     shipment_status_error = 'Nie udało się pobrać statusu z InPost: ' + norm(refresh_result.get('error'))[:180]
                 else:
                     shipment_status_error = norm(refresh_result.get('error')) or 'Nie udało się zastosować statusu przesyłki.'
-            cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+            cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
             o = cur.fetchone()
         shipment_state = inpost_tracking.read(c, norm(o['inpost_shipment_id'])) if o['inpost_shipment_id'] else None
         import inpost_reconciliation
@@ -921,7 +871,7 @@ def register_routes(context):
               FROM order_items oi
               JOIN orders earlier ON earlier.id=oi.order_id
               WHERE earlier.id < ?
-                AND COALESCE(earlier.warehouse_issued,0)=0
+                AND earlier.order_type='sale' AND COALESCE(earlier.warehouse_issued,0)=0
                 AND LOWER(COALESCE(earlier.status,'')) IN ({status_ph})
                 AND oi.product_id IN ({product_ph})
               GROUP BY oi.product_id
@@ -930,13 +880,14 @@ def register_routes(context):
                 int(row["product_id"]): int(row["remaining_qty"] or 0)
                 for row in cur.fetchall()
             }
+            held = display_reserved_quantities(cur)
             pool_available = {}
             pool_delivery = {}
             for item in items:
                 product_id = int(item["product_id"])
                 if product_id in pool_available:
                     continue
-                stock_qty = max(0, int(item.get("stock_qty") or 0))
+                stock_qty = max(0, int(item.get("stock_qty") or 0) - held.get(product_id,0))
                 incoming_qty = max(0, int(item.get("in_delivery") or 0))
                 earlier_need = prior_demand.get(product_id, 0)
                 pool_available[product_id] = max(0, stock_qty - earlier_need)
@@ -1307,7 +1258,7 @@ def register_routes(context):
 
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT status, warehouse_issued,price_list,currency FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT status, warehouse_issued,price_list,currency FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         if not o:
             c.close()
@@ -1391,7 +1342,7 @@ def register_routes(context):
             return "IloĹ›Ä‡ musi byÄ‡ > 0", 400
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT status, warehouse_issued FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT status, warehouse_issued FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         if not o:
             c.close()
@@ -1429,7 +1380,7 @@ def register_routes(context):
             return 'Zamówienie z kodem architekta wymaga korekty z zachowaniem historii', 409
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT status, warehouse_issued FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT status, warehouse_issued FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         if not o:
             c.close()
@@ -1475,7 +1426,7 @@ def register_routes(context):
         with closing(conn()) as c, c:
             c.execute("BEGIN IMMEDIATE")
             order = c.execute(
-                "SELECT order_no, status, warehouse_issued FROM orders WHERE id=?", (order_id,)
+                "SELECT order_no, status, warehouse_issued FROM orders WHERE id=? AND order_type='sale'", (order_id,)
             ).fetchone()
             if order is None:
                 abort(404)
@@ -1599,7 +1550,7 @@ def register_routes(context):
     def order_print(order_id):
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         if not o:
             c.close()
@@ -1703,7 +1654,7 @@ def register_routes(context):
     def order_label(order_id):
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         o = cur.fetchone()
         c.close()
         if not o:
@@ -2159,7 +2110,7 @@ def register_routes(context):
         c = conn()
         try:
             cur = c.cursor()
-            cur.execute("SELECT * FROM orders WHERE id=? LIMIT 1", (order_id,))
+            cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale' LIMIT 1", (order_id,))
             row = cur.fetchone()
             if not row:
                 return "Nie znaleziono zamówienia", 404
@@ -2222,10 +2173,10 @@ def register_routes(context):
         maybe_pull_shared_from_supabase()
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT id, order_no, created_at FROM orders WHERE order_no=? LIMIT 1", (norm(token),))
+        cur.execute("SELECT id, order_no, created_at FROM orders WHERE order_no=? AND order_type='sale' LIMIT 1", (norm(token),))
         row = cur.fetchone()
         if not row:
-            cur.execute("SELECT id, order_no, created_at FROM orders ORDER BY id DESC")
+            cur.execute("SELECT id, order_no, created_at FROM orders WHERE order_type='sale' ORDER BY id DESC")
             all_rows = cur.fetchall()
             for r in all_rows:
                 if canonical_order_no(r["id"], r["created_at"], r["order_no"]) == norm(token):

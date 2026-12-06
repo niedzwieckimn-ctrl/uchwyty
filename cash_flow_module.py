@@ -327,7 +327,7 @@ def calculate_cash_flow_snapshot(deps, *, current_time=None):
       SELECT substr(trim(o.created_at),1,7) AS month_key,
              COUNT(DISTINCT o.id) AS orders_count
       FROM orders o
-      WHERE trim(COALESCE(o.created_at,'')) <> ''
+      WHERE o.order_type='sale' AND trim(COALESCE(o.created_at,'')) <> ''
       GROUP BY substr(trim(o.created_at),1,7)
     """)
     for order_month in cur.fetchall():

@@ -1,6 +1,9 @@
 """Mechanically extracted Flask routes; business logic is unchanged."""
 import inpost_tracking
 
+from stock_availability import display_reserved_quantities
+
+
 def register_routes(context):
     globals().update(context)
 
@@ -105,7 +108,7 @@ def register_routes(context):
         c = conn()
         try:
             cur = c.cursor()
-            cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+            cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
             row = cur.fetchone()
             if not row:
                 abort(404)
@@ -417,7 +420,7 @@ def register_routes(context):
         maybe_pull_shared_from_supabase(force=True)
         c = conn()
         try:
-            row = c.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+            row = c.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,)).fetchone()
         finally:
             c.close()
         if not row:
@@ -606,7 +609,7 @@ def register_routes(context):
         c = conn()
         try:
             cur = c.cursor()
-            cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+            cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
             row = cur.fetchone()
             if not row:
                 abort(404)
@@ -853,11 +856,12 @@ def register_routes(context):
             maybe_pull_shared_from_supabase()
         c = conn()
         cur = c.cursor()
-        cur.execute("SELECT * FROM orders WHERE id=?", (order_id,))
+        cur.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (order_id,))
         order_row = cur.fetchone()
         if not order_row:
             c.close()
             return "Nie znaleziono zamowienia", 404
+        held = display_reserved_quantities(cur)
         sample_package = warehouse_sample(order_id,dict(order_row))
         if sample_package:
             selected_order_ids = [order_id]
@@ -878,7 +882,7 @@ def register_routes(context):
               WHERE id<>?
                 AND LOWER(TRIM(COALESCE(customer_email,'')))=?
                 AND LOWER(COALESCE(status,'')) IN ('confirmed','packed','packed_partial','partially_shipped')
-                AND COALESCE(idempotency_key,'') NOT LIKE 'architect-sample:%'
+                AND order_type='sale' AND COALESCE(idempotency_key,'') NOT LIKE 'architect-sample:%'
               ORDER BY created_at, id
             """, (order_id, recipient))
             candidate_orders.extend(dict(row) for row in cur.fetchall())
@@ -924,7 +928,7 @@ def register_routes(context):
             # Sample stock was issued atomically in Supabase at handoff. It is
             # already owned by this pack and must not consume availability again.
             reserved = int(item['qty']) if sample_package else 0
-            available = stock_pool.setdefault(product_id, max(0, int(item.get("stock_qty") or 0)) + reserved)
+            available = stock_pool.setdefault(product_id, max(0, int(item.get("stock_qty") or 0) - held.get(product_id,0)) + reserved)
             ordered_qty = max(0, int(item.get("qty") or 0))
             already_shipped_qty = max(0, int(invoiced_by_item.get(int(item["id"])) or 0))
             remaining_to_ship = max(0, ordered_qty - already_shipped_qty)

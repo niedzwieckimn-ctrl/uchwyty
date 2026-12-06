@@ -126,7 +126,7 @@ def snapshot(oid, db=None, include_package=True):
             raise error('RECONCILIATION_UNAVAILABLE', 'Nie można odczytać trwałych metadanych realizacji. Sprawdź dostęp do Supabase i migrację 14.1.') from exc
     db = db or b.conn()
     try:
-        order = db.execute('SELECT * FROM orders WHERE id=?', (oid,)).fetchone()
+        order = db.execute("SELECT * FROM orders WHERE id=? AND order_type='sale'", (oid,)).fetchone()
         if not order:
             raise error('NOT_FOUND', 'Nie znaleziono zamówienia.')
         order = dict(order)

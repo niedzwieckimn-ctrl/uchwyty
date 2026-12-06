@@ -5,6 +5,17 @@ ACTIVE_ORDER_STATUSES = {
 }
 
 
+def display_reserved_quantities(db):
+    """Subset of open order reservations, for flows that allocate from physical stock."""
+    return dict(db.execute("""
+        SELECT i.product_id, SUM(i.qty)
+        FROM orders o JOIN order_items i ON i.order_id=o.id
+        WHERE o.order_type='display_stand' AND o.status='new'
+          AND COALESCE(o.warehouse_issued,0)=0 AND i.qty>0
+        GROUP BY i.product_id
+    """).fetchall())
+
+
 def read_stock_availability(connection, sku=None):
     statuses = tuple(sorted(ACTIVE_ORDER_STATUSES))
     placeholders = ','.join('?' for _ in statuses)
