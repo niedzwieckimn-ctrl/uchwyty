@@ -17,6 +17,7 @@ from PIL import Image, UnidentifiedImageError
 
 from display_stand_pdf import COPY, TERMS, holdings, money, number, protocol_pdf
 from internal_rbac import current_actor_context, require_permission
+import display_stand_agreement
 import remanent_sources
 from order_write import selected_product_quantities
 from stock_availability import read_stock_availability
@@ -274,13 +275,17 @@ def register_routes(app, backend):
             method="POST", payload={"p_stand": stand_id}, timeout=15)
         events = rows(backend, "display_stand_events",
             "id,operation,actor_id,created_at,document_type,snapshot",
-            stand_id=f"eq.{stand_id}", order="id.desc")
+            stand_id=f"eq.{stand_id}", operation="neq.agreement", order="id.desc")
+        can_read_agreements = current_actor_context().permission_decision("customers.read") == "ALLOW"
+        agreements = rows(backend, "display_stand_events", "id,created_at,snapshot",
+                          stand_id=f"eq.{stand_id}", operation="eq.agreement", order="id.desc") if can_read_agreements else []
         files = rows(backend, "display_stand_files", "event_id,kind,id", stand_id=f"eq.{stand_id}")
         catalog = options(contents)
         images = {p["id"]: p["image_id"] for p in catalog}
         customers = rows(backend, "customers", "id,name,address,language", order="name.asc")
         return page("detail", stand=stand, contents=contents, catalog=catalog, images=images,
-                    events=events, files=files, customers=customers, products=catalog)
+                    events=events, files=files, customers=customers, products=catalog,
+                    can_read_agreements=can_read_agreements, agreements=agreements)
 
     @app.get("/klienci/<int:customer_id>/ekspozytory")
     @require_permission("customers.read")
@@ -415,3 +420,5 @@ def register_routes(app, backend):
                              as_attachment=kind != "photo", download_name=f"{label}-{kind}.{extension}")
         response.headers["Cache-Control"] = "private, no-store"
         return response
+
+    display_stand_agreement.register_routes(app, backend, one, stand_or_404)

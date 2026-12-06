@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card flex">
+  <h1>Umowa ekspozytora · {{ stand_number }}</h1>
+  <a class="btn right" href="{{ url_for('display_stand_detail', stand_id=stand.id) }}">Wróć do ekspozytora</a>
+</div>
+{% if message %}<div class="card" role="alert">{{ message }}</div>{% endif %}
+<form class="card" method="post" action="{{ url_for('display_stand_agreement_create', stand_id=stand.id) }}">
+  <input type="hidden" name="request_id" value="{{ request_id }}">
+  {% for heading, keys in (
+      ('Udostępniający', ('company_name','company_address','company_nip','company_representative')),
+      ('Dystrybutor', ('customer_name','customer_address','customer_nip','customer_representative')),
+      ('Umowa i przekazanie', ('agreement_date','agreement_place','handover_date','location','condition'))
+  ) %}
+    <h2>{{ heading }}</h2>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px;margin-bottom:20px">
+      {% for key in keys %}
+        <label style="display:grid;gap:4px;align-content:start">{{ fields[key] }}{% if key in optional %} (opcjonalnie){% endif %}
+          {% if key in long_fields %}
+            <textarea name="{{ key }}" rows="3" maxlength="{{ 750 if key=='condition' else 350 }}"{% if key not in optional %} required{% endif %}>{{ values.get(key) or '' }}</textarea>
+          {% else %}
+            <input name="{{ key }}" type="{{ 'date' if key in dates else 'text' }}" maxlength="180" value="{{ values.get(key) or '' }}"{% if key not in optional %} required{% endif %}>
+          {% endif %}
+        </label>
+      {% endfor %}
+    </div>
+  {% endfor %}
+  <p class="muted">Numer umowy oraz wykaz wyposażenia uzupełnią się automatycznie. PDF zostanie zapisany w dokumentacji ekspozytora.</p>
+  <button class="btn primary" type="submit">Generuj i pobierz PDF</button>
+</form>
+{% endblock %}

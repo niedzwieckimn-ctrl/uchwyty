@@ -170,6 +170,17 @@
 <button class="btn primary">Zapisz zwrot i pobierz protokół</button></form></details>{% endif %}
 {% endif %}
 </div>
+{% if can_read_agreements %}
+<div class="card display-card"><h2>Dokumentacja</h2>
+{% if can_edit %}<a class="btn primary" href="{{ url_for('display_stand_agreement_form', stand_id=stand.id) }}">Generuj umowę PDF</a>{% endif %}
+{% if agreements %}<ul>
+{% for agreement in agreements %}
+  <li><a href="{{ url_for('display_stand_agreement_file', stand_id=stand.id, event_id=agreement.id) }}">{{ agreement.snapshot.number }} · pobierz PDF</a>
+    <small>{{ agreement.created_at[:10] }}</small></li>
+{% endfor %}
+</ul>{% endif %}
+</div>
+{% endif %}
 <div class="card display-card"><h2>Historia</h2>
 {% for e in events %}
 <div id="event-{{e.id}}" style="padding:12px 0;border-bottom:1px solid #dfe5ef">
