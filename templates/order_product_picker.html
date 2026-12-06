@@ -77,6 +77,13 @@
         value.textContent = product ? (product.value ? `${product.value.replace('.', ',')} PLN / szt.` : 'Brak ceny B2B netto') : '';
         input.setCustomValidity(!query || product?.value ? '' : (product ? 'Uzupełnij cenę B2B w cenniku.' : 'Wybierz produkt z podpowiedzi.'));
       });
+      input.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' || event.isComposing) return;
+        // Let the browser accept an open suggestion before advancing a selected row.
+        if (!productId.value && input.value.trim()) return;
+        event.preventDefault();
+        if (!event.repeat && productId.value && input.reportValidity()) addOrderItemRow(true);
+      });
       {% else %}
       const select = wrap.querySelector("select");
       const id = "stock_" + Math.random().toString(36).slice(2);
