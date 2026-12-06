@@ -139,12 +139,11 @@
 <details{% if not contents %} open{% endif %}><summary>Dodaj uchwyty do ekspozytora{% if contents %} lub zmień wyposażenie{% endif %}</summary>
 <form method="post" action="{{url_for('display_stand_write')}}">{{hidden('change',stand)}}{{quantities(contents,'change')}}
 <div class="display-form">
-{% with item_heading="Dodaj uchwyty do ekspozytora", show_available=true %}
+{% with item_heading="Dodaj uchwyty do ekspozytora", show_available=true, display_pricing=true %}
 {% include "order_product_picker.html" %}
 {% endwith %}
-<label>Wartość powierzona / szt. (PLN)<input name="unit_value" type="number" min="0" step="0.01"></label>
 <label>Wykończenie<input name="finish" maxlength="100"></label><label>Rozstaw<input name="spacing" maxlength="100"></label>
-</div><p class="muted">Dodawaj razem pozycje o tej samej wartości za sztukę. Łączna wartość przeliczy się po zapisie.</p>
+</div><p class="muted">Wartość nowej pozycji to 70% ceny B2B netto w PLN. Pozycje dodane wcześniej zachowują zapisaną wartość za sztukę.</p>
 {{document_fields()}}<button class="btn primary">Zapisz zmianę i pobierz protokół</button></form>
 </details>
 {% if contents|sum(attribute='damaged') or contents|sum(attribute='missing') %}
@@ -209,11 +208,10 @@ if (handover) {
 <form method="post" action="{{url_for('display_stand_write')}}">
 {{hidden('create')}}{{metadata()}}
 <input type="hidden" name="customer_id" value="{{customer.id}}">
-{% with item_heading="Dodaj uchwyty do ekspozytora", show_available=true %}
+{% with item_heading="Dodaj uchwyty do ekspozytora", show_available=true, display_pricing=true %}
 {% include "order_product_picker.html" %}
 {% endwith %}
-<label>Wartość powierzona / szt. (PLN)<input name="unit_value" type="number" min="0" step="0.01"></label>
-<p class="muted">Dodawaj razem pozycje o tej samej wartości za sztukę. Wartość wyposażenia i konstrukcji zobaczysz po zapisie.</p>
+<p class="muted">Wartość powierzona każdej pozycji to 70% ceny B2B netto w PLN.</p>
 <p><button class="btn primary">Zapisz ekspozytor</button></p></form></div>
 {% endif %}
 

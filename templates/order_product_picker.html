@@ -1,13 +1,30 @@
               <div class="flex">
                 <h2 style="margin:0;">{{ item_heading }}</h2>
+                {% if display_pricing %}
+                <button class="btn" type="button" onclick="addOrderItemRow(true)">+ Dodaj pozycję</button>
+                {% else %}
                 <button class="btn" onclick="addOrderItemRow(); return false;">+ Dodaj pozycję</button>
+                {% endif %}
               </div>
 
               <div id="itemsContainer" style="margin-top:10px;"></div>
+              {% if display_pricing %}
+              <datalist id="displayProductSuggestions">
+                {% for p in products %}
+                  <option value="{{ p['sku'] }}{% if p['model'] %} · {{ p['model'] }}{% endif %}{% if p['name'] and p['name'] != p['model'] %} · {{ p['name'] }}{% endif %}" data-sku="{{ p['sku'] }}" data-id="{{ p['id'] }}" data-available="{{ p['available_qty'] }}" data-value="{{ p['display_unit_value'] if p['display_unit_value'] is not none else '' }}"></option>
+                {% endfor %}
+              </datalist>
+              {% endif %}
 
               <template id="itemRowTpl">
                 <div class="items-row card" style="margin:10px 0;">
                   <div>
+                    {% if display_pricing %}
+                    <label class="muted small">Produkt (SKU lub nazwa)
+                      <input type="text" list="displayProductSuggestions" autocomplete="off" placeholder="Wpisz początek SKU lub modelu" data-display-product>
+                    </label>
+                    <input type="hidden" name="product_id[]">
+                    {% else %}
                     <label class="muted small">Produkt (SKU)</label>
                     <select name="product_id[]" onchange="{% if show_available %}document.getElementById(this.dataset.stockTarget).textContent = this.selectedOptions[0].dataset.available ?? '-'{% else %}refreshStock(this.value, this.dataset.stockTarget){% endif %}" data-stock-target="">
                       <option value="">-- wybierz --</option>
@@ -15,6 +32,7 @@
                         <option value="{{ p['id'] }}"{% if show_available %} data-available="{{ p['available_qty'] }}"{% endif %}>{{ p['sku'] }}{% if p['model'] %} • {{ p['model'] }}{% endif %}{% if p['name'] %} • {{ p['name'] }}{% endif %}</option>
                       {% endfor %}
                     </select>
+                    {% endif %}
                   </div>
                   <div>
                     <label class="muted small">Ilość</label>
@@ -23,6 +41,7 @@
                   <div>
                     <label class="muted small">{{ 'Dostępne' if show_available else 'Stan' }}</label>
                     <div class="badge" id="">-</div>
+                    {% if display_pricing %}<div class="muted small" data-display-value aria-live="polite"></div>{% endif %}
                   </div>
                   <div class="flex" style="align-items:flex-end;">
                     <button class="btn danger" onclick="removeRow(this); return false;">Usuń</button>
@@ -31,20 +50,42 @@
               </template>
 
 <script>
-    function addOrderItemRow(){
+    {% if display_pricing %}
+    const displayProducts = new Map();
+    for (const option of document.getElementById('displayProductSuggestions').options) {
+      displayProducts.set(option.value.toLowerCase(), option.dataset);
+      displayProducts.set(option.dataset.sku.toLowerCase(), option.dataset);
+    }
+    {% endif %}
+    function addOrderItemRow(focusProduct = false){
       const tpl = document.getElementById("itemRowTpl");
       const container = document.getElementById("itemsContainer");
       const node = tpl.content.cloneNode(true);
 
       const wrap = node.querySelector(".items-row");
-      const select = wrap.querySelector("select");
       const badge = wrap.querySelector(".badge");
 
+      {% if display_pricing %}
+      const input = wrap.querySelector('[data-display-product]');
+      const productId = wrap.querySelector('[name="product_id[]"]');
+      const value = wrap.querySelector('[data-display-value]');
+      input.addEventListener('input', () => {
+        const query = input.value.trim().toLowerCase();
+        const product = displayProducts.get(query);
+        productId.value = product?.id || '';
+        badge.textContent = product?.available || '-';
+        value.textContent = product ? (product.value ? `${product.value.replace('.', ',')} PLN / szt.` : 'Brak ceny B2B netto') : '';
+        input.setCustomValidity(!query || product?.value ? '' : (product ? 'Uzupełnij cenę B2B w cenniku.' : 'Wybierz produkt z podpowiedzi.'));
+      });
+      {% else %}
+      const select = wrap.querySelector("select");
       const id = "stock_" + Math.random().toString(36).slice(2);
       badge.id = id;
       select.dataset.stockTarget = id;
+      {% endif %}
 
       container.appendChild(node);
+      {% if display_pricing %}if (focusProduct) input.focus();{% endif %}
     }
 
     addOrderItemRow();

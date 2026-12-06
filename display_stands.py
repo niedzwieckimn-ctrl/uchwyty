@@ -2,7 +2,7 @@
 from base64 import b64decode, b64encode
 from contextlib import closing
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
 import gzip
 import json
@@ -90,15 +90,43 @@ def _qty(form, key):
     return int(raw)
 
 
-def display_selection(form, backend):
+def display_b2b_values(backend, product_ids=None):
+    filters = {"order": "product_id.asc"}
+    if product_ids is not None:
+        filters["product_id"] = "in.(" + ",".join(str(pid) for pid in sorted(product_ids)) + ")"
+    catalog = rows(backend, "client_stock_catalog_v", "product_id,net_price", **filters)
+    values = {}
+    for product in catalog:
+        price = Decimal(str(product["net_price"] or 0))
+        if price.is_finite() and price > 0:
+            values[int(product["product_id"])] = (price * Decimal("0.70")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return values
+
+
+def display_selection(form, backend, stand_id=None):
     items = {}
     for pid, qty in selected_product_quantities(form, backend.to_int):
         items[pid] = items.get(pid, 0) + qty
     if any(qty > 100000 for qty in items.values()):
         raise ValueError("Ilość nie może przekraczać 100 000 sztuk")
-    return [dict(product_id=pid, add=qty, value=_money(form, "unit_value"),
-                 finish=_text(form, "finish", max_length=100),
-                 spacing=_text(form, "spacing", max_length=100)) for pid, qty in items.items()]
+    if not items:
+        return []
+    values = {}
+    if stand_id is not None:
+        existing = rows(backend, "display_stand_items", "product_id,custody_unit_value", stand_id=f"eq.{stand_id}")
+        values = {int(item["product_id"]): item["custody_unit_value"] for item in existing}
+    unpriced = items.keys() - values.keys()
+    if unpriced:
+        values.update(display_b2b_values(backend, unpriced))
+    result = []
+    for pid, qty in items.items():
+        if pid not in values:
+            raise ValueError(f"Brak ceny B2B netto dla produktu ID {pid}. Uzupełnij cennik i ponów zapis.")
+        result.append(dict(product_id=pid, add=qty, value=str(money(values[pid])),
+                           finish=_text(form, "finish", max_length=100),
+                           spacing=_text(form, "spacing", max_length=100)))
+    return result
 
 
 def _signed_image_or_pdf(upload, photo=False):
@@ -202,10 +230,13 @@ def register_routes(app, backend):
                        can_manage_files=enabled(backend) and actor.permission_decision("inventory.assets_manage") == "ALLOW")
         return render_template("display_stands.html", **context, **kwargs)
 
-    def options():
+    def options(existing=()):
+        values = display_b2b_values(backend)
+        values.update({int(item["product_id"]): item["custody_unit_value"] for item in existing})
         with closing(backend.conn()) as db:
             available = {row["id"]: row["available_qty"] for row in read_stock_availability(db)}
-            return [{**dict(row), "available_qty": available.get(row["id"], "-")} for row in db.execute("""
+            return [{**dict(row), "available_qty": available.get(row["id"], "-"),
+                     "display_unit_value": values.get(row["id"])} for row in db.execute("""
                 SELECT p.id,p.sku,p.model,p.name,a.image_id
                 FROM products p LEFT JOIN product_image_assignments a ON a.product_id=p.id
                 WHERE COALESCE(p.archived,0)=0 ORDER BY p.model,p.sku
@@ -245,7 +276,7 @@ def register_routes(app, backend):
             "id,operation,actor_id,created_at,document_type,snapshot",
             stand_id=f"eq.{stand_id}", order="id.desc")
         files = rows(backend, "display_stand_files", "event_id,kind,id", stand_id=f"eq.{stand_id}")
-        catalog = options()
+        catalog = options(contents)
         images = {p["id"]: p["image_id"] for p in catalog}
         customers = rows(backend, "customers", "id,name,address,language", order="name.asc")
         return page("detail", stand=stand, contents=contents, catalog=catalog, images=images,
@@ -307,7 +338,7 @@ def register_routes(app, backend):
                         if any(entry.values()):
                             movement.append(dict(entry, product_id=int(pid)))
                     if operation == "change":
-                        movement.extend(display_selection(form, backend))
+                        movement.extend(display_selection(form, backend, stand_id))
                     data["items"] = movement
             else:
                 raise ValueError("Nieznana operacja")
