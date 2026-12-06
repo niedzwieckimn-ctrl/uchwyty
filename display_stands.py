@@ -198,7 +198,7 @@ def register_routes(app, backend):
         context = dict(title="Ekspozytory", section=section, statuses=STATUSES, operations=OPERATIONS,
                        number=number, money=money, holdings=holdings, terms=TERMS,
                        languages=COPY, token=lambda: str(uuid4()), today=backend.app_now().date().isoformat(),
-                       can_edit=enabled(backend) and actor.permission_decision("inventory.adjust") == "ALLOW",
+                       can_edit=enabled(backend) and actor.permission_decision("inventory.display_stands_manage") == "ALLOW",
                        can_manage_files=enabled(backend) and actor.permission_decision("inventory.assets_manage") == "ALLOW")
         return render_template("display_stands.html", **context, **kwargs)
 
@@ -264,7 +264,7 @@ def register_routes(app, backend):
         return page("customer", customer=customer, stands=stands, events=events, products=options())
 
     @app.post("/ekspozytory/zapis")
-    @require_permission("inventory.adjust")
+    @require_permission("inventory.display_stands_manage")
     def display_stand_write():
         form = request.form
         stand_id = None

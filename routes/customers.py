@@ -347,6 +347,9 @@ def register_routes(context):
                     <td>
                       <div class="flex">
                         <a class="btn" href="{{ url_for('customers_edit', customer_id=r['id']) }}">Edytuj</a>
+                        {% if can_view_displays %}
+                          <a class="btn" href="{{ url_for('display_stand_customer', customer_id=r['id']) }}" aria-label="Ekspozytory klienta {{ r['name'] }}">Ekspozytory</a>
+                        {% endif %}
                         <form method="post" action="{{ url_for('customers_delete', customer_id=r['id']) }}" onsubmit="return confirm('UsunÄ…Ä‡ klienta?')">
                           <button class="btn danger" type="submit">UsuĹ„</button>
                         </form>

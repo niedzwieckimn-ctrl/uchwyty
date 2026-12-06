@@ -53,6 +53,7 @@ PERMISSIONS = {
     "orders.stock_repair": "Naprawa odjęcia stanu",
     "inventory.read": "Odczyt magazynu",
     "inventory.adjust": "Korekta stanu fizycznego",
+    "inventory.display_stands_manage": "Zarządzanie ekspozytorami",
     "inventory.catalog_manage": "Zarządzanie katalogiem produktów",
     "inventory.pricing_manage": "Zarządzanie cennikami",
     "inventory.remanent_manage": "Zarządzanie dokumentacją remanentu",

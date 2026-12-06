@@ -6155,7 +6155,6 @@ BASE = r"""
       <a class="nav-architects {% if request.endpoint in ['architects_admin', 'architect_admin_profile'] %}active{% endif %}" href="{{ url_for('architects_admin') }}">Architekci</a>
       <a class="nav-searches {% if request.endpoint == 'client_searches' %}active{% endif %}" href="{{ url_for('client_searches') }}">Wyszukiwania</a>
       <a class="nav-stock" href="{{ url_for('stock') }}">Stan magazynu</a>
-      {% if can_view_displays %}<a class="nav-stock" href="{{ url_for('display_stands_index') }}">Ekspozytory</a>{% endif %}
       <a class="nav-remanent" href="{{ url_for('remanent_index') }}">Remanent</a>
       <a class="nav-import" href="{{ url_for('china') }}">Import</a>
       <a class="nav-scan" href="{{ url_for('order_scan') }}">Skan QR</a>
