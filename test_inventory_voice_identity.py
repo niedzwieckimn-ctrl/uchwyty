@@ -51,6 +51,22 @@ def test_bare_spacing_matches_both_ranges_and_never_selects_one():
     assert products.resolve(catalog,'Dover BLB 192-224')[0]['id'] == 1
 
 
+def test_sku_spacing_matches_multiple_finishes_but_overall_length_is_not_spacing():
+    catalog = [dict(id=1, sku='CH100-BB-128150', model='Brink', name='Brink'),
+               dict(id=2, sku='CH100-BN-128150', model='Brink', name='Brink'),
+               dict(id=3, sku='CH100-BB-160184', model='Brink', name='Brink')]
+    assert [item['id'] for item in products.resolve(catalog, 'Brink 128')] == [1, 2]
+    assert [item['id'] for item in products.resolve(catalog, 'Brink BB 128')] == [1]
+    assert products.resolve(catalog, 'Brink BB 150') == []
+
+
+def test_multiword_count_after_mam_keeps_the_whole_product_identity():
+    command = parser.parse('Brink BB 128 mam dwadzieścia dwie sztuki')
+    assert command.product == 'Brink BB 128'
+    assert command.quantity == 22
+    assert command.interpretations == ()
+
+
 @pytest.mark.parametrize('phrase', ['Tower BLK 160','Uber BLK 160','Dover PLK 160'])
 def test_risky_stt_words_are_only_confirmed_contextual_suggestions(phrase):
     catalog = [row(1,'Dover','BLK','160'),row(2,'Dover','BLK','320')]

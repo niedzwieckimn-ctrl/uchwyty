@@ -22,6 +22,8 @@ def key(value):
 
 def tokens(value, *, spoken=False):
     text = key(normalize_transcript(value) if spoken else value)
+    if spoken:
+        text = re.sub(r'\b(?:b[ -]b|be-be)\b', 'bb', text)
     for speech, color in [('be el ka', 'blk'), ('be el be', 'blb'), ('be be', 'bb'),
                           ('be en', 'bn'), ('em be', 'mb'), ('a be', 'ab')]:
         text = re.sub(r'\b' + speech + r'\b', color, text)
@@ -56,6 +58,14 @@ def match(row, query, *, exact_only=False):
     canonical = lambda values: ''.join(values).replace(' ', '')
     exact = any(canonical(needle) == canonical(field) for field in fields if field)
     combined = set(token for field in fields for token in field)
+    # Catalog SKUs concatenate center spacing and overall length (e.g. 128150).
+    dimensions = re.fullmatch(r'ch\d{3}-[a-z]+-([1-9]\d{3,5})', key(row.get('sku')))
+    if dimensions:
+        value = dimensions[1]
+        split = len(value) // 2
+        spacing, length = value[:split], value[split:]
+        if int(spacing) < int(length):
+            combined.add(spacing)
     range_confirmation = False
     for token in needle:
         if token.isdigit() or '-' in token:

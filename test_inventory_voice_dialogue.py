@@ -21,6 +21,9 @@ def counting(isolated):
                    (identifier,f'VOICE-{identifier}-{color}-{spacing}',model,
                     f'{model} {color} {spacing}',backend.now_iso()))
         db.execute('INSERT INTO stock(product_id,qty) VALUES(?,?)',(identifier,qty))
+    db.execute('INSERT INTO products(id,sku,model,name,created_at) VALUES(907,?,?,?,?)',
+               ('CH100-BB-128150', 'Brink', 'Brink', backend.now_iso()))
+    db.execute('INSERT INTO stock(product_id,qty) VALUES(907,8)')
     db.commit(); db.close()
     opened = runtime.run_agent_turn(owner(),'Robimy remanent',runtime.FakeModelProvider([
         tool('inventory.count.session.start',{}), respond('Rozpoczęto liczenie.')]))
@@ -53,6 +56,49 @@ def test_sam_and_carl_identity_does_not_consume_spacing_as_count(counting):
     assert len(observations()) == 1
     turn('5 sztuk')
     assert [(row['product_id'],row['counted_quantity']) for row in observations()] == [(901,7),(902,5)]
+
+
+@pytest.mark.parametrize('product', ['Brink BB 128', 'Brink be be sto dwadzieścia osiem'])
+def test_spoken_spacing_encoded_in_sku_is_not_a_count(counting, product):
+    _, turn = counting
+    found = turn(product)
+    assert 'CH100-BB-128150' in found['message']
+    assert found['inventory_fast_state'] == 'WAIT_COUNT'
+    assert observations() == []
+    turn('osiem sztuk')
+    assert [(row['product_id'], row['counted_quantity']) for row in observations()] == [(907, 8)]
+
+
+def test_spoken_spacing_and_quantity_in_one_sentence(counting):
+    _, turn = counting
+    found = turn('Brink be be sto dwadzieścia osiem osiem sztuk')
+    assert found['inventory_fast_state'] == 'WAIT_PRODUCT'
+    assert [(row['product_id'], row['counted_quantity']) for row in observations()] == [(907, 8)]
+
+
+@pytest.mark.parametrize('phrase', [
+    'brink bb 128 mam 12 sztuk',
+    'Brink be be sto dwadzieścia osiem, mam dwanaście sztuk.',
+    'Brink B B 128, mam 12 szt.',
+    'Brink be-be 128 mam dwanaście sztuk',
+])
+def test_brink_count_with_explicit_mam_selects_only_correct_variant(counting, phrase):
+    _, turn = counting
+    db = backend.conn()
+    try:
+        for product_id, sku in [(908, 'CH100-BB-160184'), (909, 'CH100-BN-128150')]:
+            db.execute('INSERT INTO products(id,sku,model,name,created_at) VALUES(?,?,?,?,?)',
+                       (product_id, sku, 'Brink', 'Brink', backend.now_iso()))
+            db.execute('INSERT INTO stock(product_id,qty) VALUES(?,8)', (product_id,))
+        db.commit()
+        result = turn(phrase)
+        assert [(row['product_id'], row['counted_quantity']) for row in observations()] == [(907, 12)]
+        assert 'CH100-BB-128150' in result['message']
+        assert result['inventory_fast_state'] == 'WAIT_APPROVAL'
+        assert result['approvals'][0]['to_quantity'] == 12
+        assert db.execute('SELECT qty FROM stock WHERE product_id=907').fetchone()[0] == 8
+    finally:
+        db.close()
 
 
 def test_range_choice_retains_quantity_and_next_product_cannot_inherit_it(counting):

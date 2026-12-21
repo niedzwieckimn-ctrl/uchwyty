@@ -1977,12 +1977,11 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
             command_matches_inventory = command is not None
             if fast_count_session and command is not None and command.kind == 'product':
                 identities = [identity for identity, _quantity in command.interpretations]
-                if not identities:
-                    identities = [command.product_without_count or command.product]
+                identities.extend((command.product, command.product_without_count))
                 command_matches_inventory = any(
                     business_operations.resolve_inventory_voice_product(
                         ai_actor, human_actor, conversation_id, identity, allow_typo=True)
-                    for identity in identities if identity
+                    for identity in dict.fromkeys(identities) if identity
                 )
                 spoken_tokens = inventory_voice_products.tokens(command.product, spoken=True)
                 command_matches_inventory = command_matches_inventory or bool(voice_fast_mode
@@ -2270,9 +2269,14 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
                         voice_state['voice_state'] = 'WAIT_PRODUCT'
                         save_clarification({})
                     resolve_started = time.perf_counter()
+                    full_name_matches = []
+                    if command.interpretations and command.product != command.product_without_count:
+                        full_name_matches = business_operations.resolve_inventory_voice_product(
+                            ai_actor, human_actor, conversation_id, command.product)
                     interpreted_exact = []
                     interpreted_fallback = []
-                    for identity, interpreted_quantity in command.interpretations:
+                    interpretations = () if full_name_matches else command.interpretations
+                    for identity, interpreted_quantity in interpretations:
                         matches = business_operations.resolve_inventory_voice_product(
                             ai_actor, human_actor, conversation_id, identity, exact_only=True)
                         interpreted_exact.extend(
@@ -2295,7 +2299,7 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
                     else:
                         # A complete exact product name wins over the trailing-count interpretation.
                         resolved_identity = command.product
-                        candidates = business_operations.resolve_inventory_voice_product(
+                        candidates = full_name_matches or business_operations.resolve_inventory_voice_product(
                             ai_actor, human_actor, conversation_id, resolved_identity)
                         if candidates and command.product_without_count != command.product:
                             quantity = None

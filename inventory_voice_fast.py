@@ -65,7 +65,11 @@ class VoiceCommand:
 def _spoken_number(parts):
     if not parts or any(_fold(part) not in _NUMBERS for part in parts):
         return None
-    return sum(_NUMBERS[_fold(part)] for part in parts)
+    numbers = [_NUMBERS[_fold(part)] for part in parts]
+    for left, right in zip(numbers, numbers[1:]):
+        if not (left >= 100 and 0 < right < 100 or left >= 20 and 0 < right < 10):
+            return None
+    return sum(numbers)
 
 
 def _trailing_number_interpretations(value):
@@ -76,7 +80,8 @@ def _trailing_number_interpretations(value):
     """
     parts = [part.strip('.,!?;:…') for part in str(value or '').replace(',', ' ').replace('…', ' ').split()]
     parts = [part for part in parts if part]
-    if parts and _fold(parts[-1]) in _UNITS:
+    has_units = bool(parts and _fold(parts[-1]) in _UNITS)
+    if has_units:
         parts.pop()
     if parts and _fold(parts[0]) == 'mam' and (len(parts) < 2 or _fold(parts[1]) not in _NUMBERS):
         parts.pop(0)
@@ -85,18 +90,23 @@ def _trailing_number_interpretations(value):
         start -= 1
     run = parts[start:]
     if len(run) < 2 or not parts[:start]:
-        return ()
+        return (), ''
+    # "mam" already separates the SKU attributes from a multi-word count.
+    if _fold(parts[start - 1]) == 'mam' and _spoken_number(run) is not None:
+        return (), ''
     options = []
     for split in range(len(run) - 1, -1, -1):
         product_number = _spoken_number(run[:split]) if split else None
         quantity = _spoken_number(run[split:])
-        if quantity is None:
+        if quantity is None or (split and product_number is None):
             continue
         product_parts = parts[:start] + ([str(product_number)] if product_number is not None else [])
         product = normalize_transcript(' '.join(product_parts))
         if product and re.search(r'[A-Za-zÀ-ž]', product):
             options.append((product, quantity))
-    return tuple(dict.fromkeys(options))
+    full_number = _spoken_number(run) if not has_units else None
+    full_product = normalize_transcript(' '.join(parts[:start] + [str(full_number)])) if full_number is not None else ''
+    return tuple(dict.fromkeys(options)), full_product
 
 
 def parse(value):
@@ -138,10 +148,10 @@ def parse(value):
         options = tuple(dict.fromkeys((int(ambiguous[2]), int(ambiguous[3]))))
         return VoiceCommand('product' if product else 'quantity_ambiguous', product=product,
             product_without_count=product, quantity_options=options, raw_transcript=raw_transcript)
-    interpretations = _trailing_number_interpretations(raw_transcript)
+    interpretations, full_product = _trailing_number_interpretations(raw_transcript)
     if interpretations:
         product, quantity = interpretations[0]
-        return VoiceCommand('product', product=product, product_without_count=product,
+        return VoiceCommand('product', product=full_product or product, product_without_count=product,
                             quantity=quantity, raw_transcript=raw_transcript,
                             interpretations=interpretations)
     if folded in {'nastepny', 'nastepny produkt', 'dalej'}:
