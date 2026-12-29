@@ -14,6 +14,27 @@
  <div class="rem-card"><h1>Remanent</h1>
  {% if error %}<p class="rem-error">{{ error }}</p>{% endif %}
  {% if not remanent %}
+  <section id="spisy-glosowe">
+   <h2>Spisy głosowe</h2>
+   <p class="rem-note">Po przerwie wybierz ten sam spis. W przeglądzie znajdziesz pominięte produkty i ostatni zapis.</p>
+   {% for s in quick if s.status=='OPEN' %}
+    <div class="rem-row" style="align-items:center;margin:12px 0">
+     <div style="flex:1 1 240px"><strong>Otwarty · {{ s.created_at[:16]|replace('T',' ') }}</strong><br>
+      Policzono {{ s.counted }} SKU{% if s.last_sku %} · Ostatni zapis {{ s.last_sku }}{% endif %}{% if s.pending %} · Do decyzji {{ s.pending }}{% endif %}</div>
+     {% if s.conversation_id %}<a class="btn primary" href="{{ url_for('ai_assistant',spis=s.session_id) }}">Wznów remanent</a>{% endif %}
+     <a class="btn" href="{{ url_for('count_review',session_id=s.session_id) }}">Przejrzyj spis</a>
+    </div>
+   {% else %}<p>Brak otwartych spisów głosowych. <a href="{{ url_for('ai_assistant') }}">Otwórz Asystenta</a> i powiedz „Robimy remanent”.</p>{% endfor %}
+   {% if quick|selectattr('status','equalto','COMPLETED')|list %}
+    <details><summary>Zakończone spisy i pliki zmian</summary>
+     {% for s in quick if s.status=='COMPLETED' %}
+      <p><a href="{{ url_for('count_review',session_id=s.session_id) }}">{{ s.completed_at[:16]|replace('T',' ') if s.completed_at else s.created_at[:16] }} · {{ s.counted }} SKU{% if s.phase=='PARTIAL' %} · częściowy{% endif %}</a>
+       · <a href="{{ url_for('count_changes', session_id=s.session_id) }}">Pobierz zmiany CSV</a></p>
+     {% endfor %}
+    </details>
+   {% endif %}
+  </section>
+  <h2 style="margin-top:24px">Spisy roczne</h2>
   <form method="post" action="{{ url_for('remanent_new') }}" class="rem-row">
    <label>Rok <input type="number" name="year" min="2000" max="2100" value="{{ today[:4] }}" required></label>
    <button class="btn primary">Nowy remanent</button>
@@ -22,6 +43,15 @@
   {% for s in sessions %}<tr><td><a href="{{ url_for('remanent_detail',session_id=s.session_id) }}">{{ s.remanent_no }}</a></td><td>{{ s.inventory_year }}</td><td>{{ 'zamknięty' if s.status=='COMPLETED' else ('roboczy' if s.phase=='DRAFT' else 'w trakcie') }}</td><td>{{ s.snapshot_at or '—' }}</td><td>{{ s.completed_at or '—' }}</td><td>{{ s.counted_units if s.status=='COMPLETED' else '—' }}</td><td>{{ s.counted_value if s.status=='COMPLETED' else '—' }}</td><td>{% if s.status=='COMPLETED' %}<a href="{{ url_for('remanent_pdf',session_id=s.session_id,kind='internal') }}">Raport</a>{% endif %}</td></tr>
   {% else %}<tr><td colspan="8">Brak remanentów.</td></tr>{% endfor %}</table></div>
  {% else %}
+  {% if remanent.phase!='DRAFT' %}
+   <div class="rem-row">
+    {% if remanent.status=='OPEN' %}
+     <a class="btn" href="{{ url_for('count_review',session_id=remanent.session_id) }}">Sprawdź pominięte produkty</a>
+     {% if remanent.conversation_id %}<a class="btn" href="{{ url_for('ai_assistant',spis=remanent.session_id) }}">Wznów liczenie głosowe</a>{% endif %}
+    {% endif %}
+    <a class="btn" href="{{ url_for('count_changes',session_id=remanent.session_id) }}">Pobierz zmiany CSV</a>
+   </div>
+  {% endif %}
   <p>Numer: <b>{{ remanent.remanent_no }}</b> · Rok: {{ remanent.inventory_year }} ·
    Stan na: <b>{{ remanent.as_of_date or 'ustal przy rozpoczęciu' }}</b> ·
    Status: <b>{{ 'zamknięty' if remanent.status=='COMPLETED' else ('roboczy' if remanent.phase=='DRAFT' else 'w trakcie') }}</b></p>

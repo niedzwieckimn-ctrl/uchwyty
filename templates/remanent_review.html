@@ -1,0 +1,121 @@
+{% extends 'base.html' %}
+{% block content %}
+{% set sid = spis.session_id %}
+{% set annual = spis.inventory_year is not none %}
+{% set voice = opened and spis.conversation_id and not paused %}
+<style>
+ .count-review{display:grid;gap:16px;min-width:0}
+ .count-review section{padding:20px;background:#fff;border:1px solid var(--line);border-radius:16px;min-width:0}
+ .count-review h2{margin:0 0 8px;font-size:18px}
+ .count-review p{margin:8px 0 14px;line-height:1.55}
+ .count-review .actions,.count-review .entry{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+ .count-review .entry{border-top:1px solid var(--line);padding:12px 0}
+ .count-review .identity{flex:1 1 220px;overflow-wrap:anywhere}
+ .count-review .identity small{display:block;color:var(--muted);margin-top:4px}
+ .count-review .warning{background:#fff8e6;border:1px solid #ffdf97;padding:12px;border-radius:10px;color:#794610}
+ .count-review .choice{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+ .count-review .choice input{width:auto}
+ .count-review .tags{display:flex;gap:8px;flex-wrap:wrap;margin:15px 0}
+ .count-review .tags span{background:#f2f5fc;border-radius:10px;padding:10px 12px}
+ .count-review .tags .attention{background:#fff0d6;color:#894504}
+</style>
+<div class="count-review">
+ <section>
+  <div class="actions"><a href="{{ url_for('remanent_index',_anchor='spisy-glosowe') }}">← Remanent</a>
+   {% if annual %}<a class="btn" href="{{ url_for('remanent_detail',session_id=sid) }}">Arkusz roczny</a>{% endif %}
+  </div>
+  <h1>{{ 'Przegląd remanentu' if opened else ('Remanent częściowy zakończony' if spis.phase=='PARTIAL' else 'Remanent zakończony') }}</h1>
+  <small>Rozpoczęcie {{ spis.created_at[:19]|replace('T',' ') }}</small>
+  {% if error %}<p role="alert" class="warning">{{ error }}</p>{% endif %}
+  <div class="tags">
+   <span>Policzono <b>{{ items|length }} SKU</b></span>
+   {% if opened %}<span class="{{ 'attention' if missing }}">Pominięto <b>{{ missing|length }} SKU</b></span>
+    <span class="{{ 'attention' if pending }}">Do decyzji <b>{{ pending|length }}</b></span>{% endif %}
+  </div>
+  {% if items %}<p>Ostatni zapis <strong>{{ items[0].sku }} · {{ items[0].counted_quantity }} szt.</strong></p>{% endif %}
+  {% if paused %}<p class="warning">Liczenie wstrzymane. W Asystencie powiedz „wznów liczenie”.</p>{% endif %}
+  {% if spis.phase=='PARTIAL' %}<p>Pominięte produkty pozostały bez zmian.</p>{% endif %}
+  <div class="actions">
+   {% if opened and spis.conversation_id %}<a class="btn primary" href="{{ url_for('ai_assistant',spis=sid) }}">Wznów remanent</a>{% endif %}
+   <a class="btn" href="{{ url_for('count_changes',session_id=sid) }}">Pobierz plik zmian CSV</a>
+  </div>
+  <p>Plik zawiera tylko wykonane korekty magazynowe z tego spisu, w tym każdą kolejną zmianę tego samego SKU.</p>
+  {% if opened and missing_chat and not annual and spis.conversation_id %}
+   <form method="post" action="{{ url_for('count_reconnect',session_id=sid) }}">
+    <p>Jeśli po przerwie Asystent nie odnajduje dawnej rozmowy, możesz połączyć spis z nową. Zapisane pomiary zostaną zachowane.</p>
+    <button class="btn">Odzyskaj rozmowę ze spisem</button>
+   </form>
+  {% endif %}
+ </section>
+ {% if pending %}
+ <section>
+  <h2>Różnice do rozstrzygnięcia</h2>
+  <p>Sprawdź ilość. Aby przygotować korektę, przekaż pomiar Asystentowi i zatwierdź zmianę. Możesz też zachować sam wynik liczenia.</p>
+  {% for p in pending %}
+   <div class="entry">
+    <div class="identity"><b>{{ p.sku }}</b> · {{ p.model or p.name }}<small>W systemie {{ p.expected_quantity }} szt. · Policzono {{ p.counted_quantity }} szt.{% if displays.get(p.product_id) %} · Na ekspozytorach {{ displays[p.product_id] }} szt.{% endif %}</small></div>
+    {% if voice %}<a class="btn" href="{{ url_for('ai_assistant',spis=sid,produkt=p.product_id) }}">Sprawdź w Asystencie</a>{% endif %}
+    {% if not annual %}
+    <form method="post" action="{{ url_for('count_review_decision',session_id=sid) }}">
+     <input type="hidden" name="item_id" value="{{ p.item_id }}">
+     <button class="btn" name="action" value="keep_result">Zachowaj bez korekty</button>
+    </form>
+    {% endif %}
+   </div>
+  {% endfor %}
+ </section>
+ {% endif %}
+ {% if opened %}
+ <section>
+  <h2>Pominięte produkty z dodatnim stanem</h2>
+  {% if missing %}
+   <p class="warning">Sprawdź każdą pozycję. Pusta półka nie musi oznaczać zera. Wlicz sztuki na ekspozytorach i w innych miejscach przechowywania.</p>
+   <p>{{ 'Stan z chwili rozpoczęcia spisu.' if annual else 'Bieżący stan własny.' }} „Wpisz 0” tylko przygotuje wiadomość. Korekta wymaga oddzielnej zgody.</p>
+   {% for p in missing %}
+    <div class="entry">
+     <div class="identity"><b>{{ p.sku }}</b><small>{{ p.model or p.name }}</small></div>
+     <div>W systemie <b>{{ p.qty }} szt.</b>{% if p.display_qty %}<br><strong>Na ekspozytorach {{ p.display_qty }} szt.</strong>{% endif %}</div>
+     {% if voice %}
+      <a class="btn" href="{{ url_for('ai_assistant',spis=sid,produkt=p.product_id) }}">Podaj ilość</a>
+      {% if not p.display_qty %}<a class="btn" href="{{ url_for('ai_assistant',spis=sid,produkt=p.product_id,zero=1) }}">Wpisz 0</a>{% endif %}
+     {% endif %}
+    </div>
+   {% endfor %}
+  {% else %}<p>Wszystkie produkty z dodatnim stanem mają zapisany pomiar.</p>{% endif %}
+ </section>
+ {% endif %}
+ {% if items %}
+ <section>
+  <details><summary>Ostatnie pomiary dla każdego SKU ({{ items|length }})</summary>
+   {% for p in items %}
+    <div class="entry">
+     <div class="identity"><b>{{ p.sku }}</b> · {{ p.model or p.name }}<small>{{ p.created_at[:19]|replace('T',' ') }}</small></div>
+     <div>W systemie {{ p.expected_quantity }} szt. · Policzono <b>{{ p.counted_quantity }} szt.</b></div>
+     <strong>{{ {'MATCHED':'Zgodne','COUNT_ONLY':'Bez korekty','PENDING_ADJUSTMENT':'Do decyzji','ADJUSTED':'Skorygowano'}.get(p.status,p.status) }}</strong>
+    </div>
+   {% endfor %}
+  </details>
+ </section>
+ {% endif %}
+ {% if opened %}
+ <section>
+  {% if annual %}
+   <p>Spis roczny zamknij na jego arkuszu po sprawdzeniu wszystkich pozycji.</p>
+   <a class="btn" href="{{ url_for('remanent_detail',session_id=sid) }}">Wróć do arkusza rocznego</a>
+  {% elif pending %}<strong>Przed zakończeniem rozstrzygnij wszystkie różnice.</strong>
+  {% else %}
+   <h2>{{ 'Zakończ jako spis częściowy' if missing else 'Zakończ remanent' }}</h2>
+   <form method="post" action="{{ url_for('count_review_decision',session_id=sid) }}">
+    {% if missing %}
+     <input type="hidden" name="partial" value="yes">
+     <input type="hidden" name="review_id" value="{{ review_id }}">
+    {% endif %}
+    <label class="choice"><input type="checkbox" required name="confirmed" value="yes">
+     {{ 'Sprawdziłem listę. Pozostawiam wszystkie pominięte produkty bez zmian (' ~ missing|length ~ ' SKU).' if missing else 'Potwierdzam zakończenie spisu.' }}</label>
+    <button class="btn {{ 'primary' if not missing }}" name="action" value="complete">{{ 'Zamknij częściowo bez zerowania' if missing else 'Zamknij spis' }}</button>
+   </form>
+  {% endif %}
+ </section>
+ {% endif %}
+</div>
+{% endblock %}

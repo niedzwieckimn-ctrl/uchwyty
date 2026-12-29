@@ -1138,6 +1138,7 @@ def _tool_descriptors(ai_actor, human_actor=None):
             parameters['properties'].pop('idempotency_key',None)
             parameters['required'] = [name for name in parameters.get('required',[]) if name not in {'conversation_id','idempotency_key'}]
         if item['name'] in COUNT_SESSION_BOUND:
+            parameters['properties'].pop('reviewed_omissions',None)
             parameters['properties'].pop('count_session_id',None)
             parameters['properties'].pop('conversation_id',None)
             parameters['required'] = [name for name in parameters.get('required',[]) if name not in {'count_session_id','conversation_id'}]
@@ -1813,6 +1814,21 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
 
     if not isinstance(human_actor,ActorContext) or human_actor.actor_type!='HUMAN':
         return finish('DENIED','Dostęp wymaga tożsamości pracownika.','HUMAN_REQUIRED')
+    def finish_count(result, session_id):
+        # The assistant must not claim completion for a partial or unresolved count.
+        if result.status == 'SUCCESS':
+            artifacts.append({'type':'document_link', 'label':'Zatwierdzone korekty magazynowe',
+                              'url':f'/remanent/{session_id}/zmiany.csv'})
+            return finish('SUCCESS', 'Remanent zakończony. Możesz pobrać plik zmian CSV.',
+                          inventory_tts='Remanent zakończony. Raport jest gotowy.')
+        if result.error_code in {'UNCOUNTED_STOCK', 'UNRESOLVED_DISCREPANCIES', 'REMANENT_CLOSE_ON_SCREEN'}:
+            artifacts.append({'type':'document_link', 'label':'Pominięte produkty i różnice',
+                              'url':f'/remanent/{session_id}/przeglad'})
+            return finish('SUCCESS', result.safe_error_message + ' Żaden stan nie został automatycznie wyzerowany.',
+                          inventory_tts='Spis jest otwarty. Sprawdź pominięte produkty i różnice na ekranie.')
+        return finish(result.status, result.safe_error_message, result.error_code or '',
+                      inventory_tts='Nie zamknięto remanentu. Sprawdź ekran.')
+
     def direct_business_read(read_operation, arguments, document_followup=False):
         definition = business_operations.OPERATION_REGISTRY[read_operation]
         current = load_actor_context(human_actor.actor_id)
@@ -2102,6 +2118,8 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
                                       activity.error_code, inventory_tts='Sprawdź ekran.')
                     timing_text = inventory_fast_voice.timing_summary((activity.data or {}).get('timing'))
                     if action == 'pause':
+                        artifacts.append({'type':'document_link','label':'Zapisane pozycje i wznowienie',
+                                          'url':f'/remanent/{fast_count_session}/przeglad'})
                         answer = 'Liczenie wstrzymane. Aby kontynuować, powiedz „wznów liczenie”.'
                         if voice_state.get('inventory_year') is not None:
                             answer += ' Roczny spis pozostaje otwarty; ostateczne zamknięcie wykonaj na ekranie po uzgodnieniu wyników.'
@@ -2110,6 +2128,11 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
                         return finish('SUCCESS', 'Liczenie wznowione. ' + timing_text,
                                       inventory_tts='Wznowiono. Podaj produkt lub kontynuuj bieżący krok.')
                     return finish('SUCCESS', timing_text, inventory_tts=timing_text)
+                if command.kind == 'complete' and not activity_state.get('paused'):
+                    completed = voice_call('inventory.count.complete', {
+                        'count_session_id':fast_count_session, 'conversation_id':conversation_id,
+                        'idempotency_key':run_id+':count-complete'}, phase='count_record_ms')
+                    return finish_count(completed, fast_count_session)
                 if activity_state.get('paused'):
                     return finish('SUCCESS', 'Liczenie jest wstrzymane. Powiedz „wznów liczenie”, aby kontynuować.',
                                   inventory_tts='Liczenie wstrzymane. Powiedz: wznów liczenie.')
@@ -2213,13 +2236,6 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
                                         'Nie zrozumiałem. Powtórz.',
                                         state=voice_state['voice_state'], failure='parse_failed')
 
-                if command.kind == 'complete':
-                    completed = voice_call('inventory.count.complete', {
-                        'count_session_id':fast_count_session, 'conversation_id':conversation_id,
-                        'idempotency_key':run_id+':count-complete'}, phase='count_record_ms')
-                    return finish(completed.status,
-                        'Remanent zakończony.' if completed.status == 'SUCCESS' else completed.safe_error_message,
-                        completed.error_code or '', inventory_tts='Zakończono.' if completed.status == 'SUCCESS' else 'Sprawdź ekran.')
                 if command.kind in {'next', 'start'}:
                     if command.kind == 'next':
                         business_operations.set_inventory_count_voice_state(
@@ -2405,6 +2421,12 @@ def run_agent_turn(human_actor: ActorContext, message: str, provider: AgentModel
                         'expected_version':int(observed['version']),
                         'idempotency_key':run_id+':inventory-adjust',
                     }, phase='approval_prepare_ms')
+                    if adjustment.error_code == 'COUNT_BELOW_DISPLAY_QTY':
+                        business_operations.set_inventory_count_active_product(
+                            ai_actor, human_actor, conversation_id, product_id)
+                        reason = adjustment.safe_error_message
+                        return voice_finish(f'{display_name} — {reason} Stan magazynu pozostał bez zmian.',
+                                            reason, state='WAIT_COUNT', failure='below_display_quantity')
                     if adjustment.status != 'PENDING_APPROVAL':
                         return finish(adjustment.status, adjustment.safe_error_message or
                                        'Nie udało się przygotować korekty.',
@@ -3148,6 +3170,8 @@ Poproś krótko o wskazanie jednego obszaru albo obiektu, który użytkownik chc
                 trace_phase('operation_result', operation=call.name, operation_status=result.status,
                             error_code=result.error_code, execution_id=result.execution_id,
                             arguments=business_operations._safe_diagnostic_args(arguments))
+                if call.name == 'inventory.count.complete' and arguments.get('count_session_id'):
+                    return finish_count(result, arguments['count_session_id'])
                 if result.status == 'SUCCESS':
                     chat_503_diagnostics['tool_calls_ok'] += 1
                     if call.name == 'orders.customer_shipping_options':

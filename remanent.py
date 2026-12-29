@@ -501,6 +501,8 @@ def register_routes(app, deps):
     from internal_rbac import current_actor_context, require_permission
     from business_operations import execute_business_operation
     from remanent_pdf import render_pdf
+    import remanent_voice
+    remanent_voice.register_routes(app, deps)
 
     @app.before_request
     def require_durable_remanent_storage():
@@ -548,6 +550,7 @@ def register_routes(app, deps):
     def remanent_index():
         db=db_open()
         try:
+            quick = remanent_voice.quick_sessions(db, owner().actor_id)
             sessions=[dict(row) for row in db.execute('''SELECT s.*,
                 (SELECT COALESCE(SUM(counted_final),0) FROM internal_remanent_snapshots
                  WHERE session_id=s.session_id) counted_units
@@ -561,7 +564,7 @@ def register_routes(app, deps):
                         row['counted_final'] for row in values),Decimal('0'))))
         finally: db.close()
         return render_template('remanent.html', title='Remanent',base_url=deps['BASE_URL'],db_path=deps['DB_PATH'],
-                               sessions=sessions,remanent=None,error='',today=date.today().isoformat())
+                               sessions=sessions,quick=quick,remanent=None,error='',today=date.today().isoformat())
 
     @app.post('/remanent/new')
     @require_permission('inventory.discrepancy_report')

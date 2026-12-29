@@ -996,9 +996,10 @@ OPERATION_REGISTRY.update({
          'expected_version':_VERSION,'idempotency_key':_IDEM,'note':{'type':'string','minLength':1,'maxLength':500}},
         ['product_id','count_session_id','counted_quantity','expected_version','idempotency_key']),
     'inventory.count.complete': _warehouse_definition(
-        'inventory.count.complete', 'Kończy sesję remanentu wyłącznie gdy nie ma nierozwiązanych rozbieżności.',
+        'inventory.count.complete', 'Kończy remanent po policzeniu dodatnich stanów i rozstrzygnięciu różnic. Pominięte produkty wymagają przeglądu na ekranie.',
         'inventory.discrepancy_report', approvals.GREEN,
-        {'count_session_id':_SESSION,'conversation_id':_SESSION,'idempotency_key':_IDEM}, ['count_session_id','idempotency_key']),
+        {'count_session_id':_SESSION,'conversation_id':_SESSION,'idempotency_key':_IDEM,
+         'reviewed_omissions':{'type':'string','minLength':64,'maxLength':64}}, ['count_session_id','idempotency_key']),
     'inventory.adjust': _warehouse_definition(
         'inventory.adjust', 'Po jednoznacznej zgodzie użytkownika przygotowuje human approval; dopiero po zatwierdzeniu ustawia stan na zapisaną ilość policzoną. Różnicę wylicza backend.',
         'inventory.adjust', approvals.YELLOW,
@@ -2741,6 +2742,13 @@ def _validate_warehouse_write(db, data, actor, definition):
             if int(item['stock_version']) != version:
                 raise ControlledOperationError('ENTITY_VERSION_CONFLICT',
                     f'Stan produktu zmienił się. Aktualna expected_version={version}.', status=CONFLICT)
+            # Checked both before preparing the approval and inside the execution transaction.
+            if name == 'inventory.adjust' and item['counted_quantity'] < row['qty']:
+                from stock_availability import display_reserved_quantities
+                on_display = display_reserved_quantities(db).get(data['product_id'], 0)
+                if item['counted_quantity'] < on_display:
+                    raise ControlledOperationError('COUNT_BELOW_DISPLAY_QTY',
+                        f'Na ekspozytorach jest {on_display} szt. Podaj łączny stan razem z ekspozytorami.', status=CONFLICT)
         return version
     if name in {'inventory.count.complete','inventory.count.pause','inventory.count.resume'}:
         session = _assert_count_session(db,data,actor)
@@ -2945,10 +2953,20 @@ def _inventory_count_complete(data, actor, correlation_id, transaction_connectio
     unresolved, active_approvals = inventory_count_lifecycle.unresolved(db,data['count_session_id'])
     if unresolved or active_approvals:
         raise ControlledOperationError('UNRESOLVED_DISCREPANCIES','Nie można zakończyć remanentu z nierozwiązanymi rozbieżnościami',status=CONFLICT)
-    db.execute("UPDATE internal_inventory_count_sessions SET status='COMPLETED',active_product_id=NULL,voice_state='WAIT_PRODUCT',pending_approval_id=NULL,completed_at=? WHERE session_id=? AND status='OPEN'",(_now(),data['count_session_id']))
+    from inventory_count_review import missing_products, review_id
+    # In the same write transaction as closing: a stale review cannot skip new stock.
+    sid = data['count_session_id']
+    missing = missing_products(db, sid)
+    if missing and (actor.actor_type != 'HUMAN' or data.get('reviewed_omissions') != review_id(sid, missing)):
+        raise ControlledOperationError('UNCOUNTED_STOCK',
+            f'Pozostały niepoliczone produkty z dodatnim stanem ({len(missing)} SKU). Spis pozostaje otwarty. Sprawdź listę pominiętych produktów.',
+            status=CONFLICT)
+    db.execute("""UPDATE internal_inventory_count_sessions SET status='COMPLETED',active_product_id=NULL,
+                  voice_state='WAIT_PRODUCT',pending_approval_id=NULL,completed_at=?,phase=?
+                  WHERE session_id=? AND status='OPEN'""", (_now(),'PARTIAL' if missing else 'COMPLETED',sid))
     inventory_count_lifecycle.event(db,data['count_session_id'],_human_actor_id(actor),'complete')
     record_audit_event('inventory.count.complete',result=SUCCESS,actor_context=actor,entity_type='inventory_count_session',entity_id=data['count_session_id'],
-        correlation_id=correlation_id,before_state={'status':'OPEN'},after_state={'status':'COMPLETED'},transaction_connection=db)
+        correlation_id=correlation_id,before_state={'status':'OPEN'},after_state={'status':'COMPLETED','omitted_skus':len(missing)},transaction_connection=db)
     return {'ok':True,'count_id':data['count_session_id'],'status':'COMPLETED'}
 
 

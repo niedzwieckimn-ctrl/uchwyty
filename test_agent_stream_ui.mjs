@@ -41,6 +41,40 @@ class Element {
   }
 }
 
+test('resumed count stays in its own conversation and renders review and CSV links', async () => {
+  const b = browser({countConversation:'saved-count', streaming:false, chat:() => ({
+    ok:true,status:200,json:async () => ({...finalData(),conversation_id:'saved-count',artifacts:[
+      {type:'document_link',label:'Spis',url:'/remanent/one/przeglad'},
+      {type:'document_link',label:'Raport',url:'/remanent/one/zmiany.csv'},
+      {type:'document_link',label:'Odrzucony',url:'//outside.invalid/'},
+    ]})
+  })});
+  assert.equal(b.calls.length,0);
+  await b.submit('koniec remanentu');
+  assert.equal(JSON.parse(b.calls[0].options.body).conversation_id, 'saved-count');
+  assert.deepEqual(b.elements.aiMessages.querySelectorAll('a').map(a=>a.href),
+    ['/remanent/one/przeglad','/remanent/one/zmiany.csv']);
+});
+
+for (const resumed of [true,false]) {
+  test('lost count chat never resends an observation to an empty conversation, resumed=' + resumed, async () => {
+    let first = !resumed;
+    const b = browser({countConversation:resumed ? 'conversation-1' : undefined, streaming:false,
+      chat:() => {
+        if (first) {
+          first=false;
+          return {ok:true,status:200,json:async()=>({...finalData(), inventory_fast_state:'WAIT_PRODUCT'})};
+        }
+        return {ok:false,status:403,json:async()=>({status:'DENIED',error_code:'CONVERSATION_ACCESS_DENIED'})};
+      }});
+    if (!resumed) await b.submit('Brink BB 128 mam 12 sztuk');
+    await b.submit('Sam BB 96 mam 7 sztuk');
+    assert.equal(b.calls.length,resumed ? 1 : 2);
+    assert.equal(JSON.parse(b.calls.at(-1).options.body).conversation_id,'conversation-1');
+    assert.match(b.text().at(-1),/Odzyskaj rozmowę ze spisem/);
+  });
+}
+
 function controlledStream() {
   let controller, cancelled = false;
   const body = new ReadableStream({start(value) { controller = value; }, cancel() { cancelled = true; }});
@@ -53,9 +87,10 @@ function controlledStream() {
   };
 }
 
-function browser({chat, approval, streaming = true} = {}) {
+function browser({chat, approval, streaming = true, countConversation} = {}) {
   const elements = Object.fromEntries(['aiForm','aiInput','aiSend','aiMessages','aiEmpty',
     'aiNewConversation','aiVoice','aiVoiceStatus','aiReplayVoice','aiVoiceDebug'].map(id => [id, new Element()]));
+  if (countConversation !== undefined) elements.aiForm.dataset.countConversation = countConversation;
   const calls = [], logs = [], audios = [], windowListeners = {};
   let expireTurn, expireRecovery;
   class Audio extends Element {

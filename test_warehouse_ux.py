@@ -65,6 +65,7 @@ def test_a_b_c_active_session_is_automatic_and_reused(catalog):
 
 def test_d_completed_session_is_not_reused(catalog):
     owner=_owner(); opened=start(owner); count(owner,opened['conversation_id'],catalog[0],24,'ux-complete-count')
+    count(owner,opened['conversation_id'],catalog[1],47,'ux-complete-second')
     completed=run(owner,'Zakończ remanent',[
         runtime.ProviderResponse(tool_calls=(runtime.ToolCall('complete','inventory.count.complete',json.dumps({'idempotency_key':'ux-complete'})),),model='fake'),
         runtime.ProviderResponse(text='Remanent zakończony.',model='fake'),

@@ -281,7 +281,7 @@ def test_changed_catalog_identity_invalidates_saved_variant_choice(counting):
     assert observations() == []
 
 
-def test_pause_resume_preserves_step_and_explicit_regular_completion_closes(counting):
+def test_pause_resume_preserves_step_and_complete_inventory_closes(counting):
     cid,turn = counting
     turn('Sam BB 96')
     paused = turn('kończymy na dziś')
@@ -294,8 +294,13 @@ def test_pause_resume_preserves_step_and_explicit_regular_completion_closes(coun
     elapsed = turn('jak długo liczymy?')
     assert 'Czas aktywnego liczenia' in elapsed['message']
     assert 'Czas kalendarzowy' in elapsed['message']
+    # Here only Sam has positive stock. Partial counts require a separate review.
+    db = backend.conn()
+    db.execute('UPDATE stock SET qty=0 WHERE product_id<>901')
+    db.commit(); db.close()
     ended = turn('zakończ remanent')
     assert 'Remanent zakończony' in ended['message']
+    assert any(item['url'].endswith('/zmiany.csv') for item in ended['artifacts'])
     db = backend.conn()
     try:
         session = db.execute('SELECT * FROM internal_inventory_count_sessions WHERE conversation_id=?',(cid,)).fetchone()
