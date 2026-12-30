@@ -1030,6 +1030,16 @@ def register_routes(context):
               <div class="panel-title"><span class="panel-icon">▤</span><h2>Dokumenty</h2></div>
               {% if shipment_status_error and not o['inpost_shipment_id'] %}<p class="hint">Nie udało się odczytać aktualnej listy pakowej. Odśwież stronę po przywróceniu połączenia.</p>{% endif %}
               <div class="doc-list">
+                {% if (o['currency'] or 'PLN') == 'EUR' %}
+                  <form id="proforma-eur" class="doc-row" method="post" action="{{ url_for('order_proforma', order_id=o['id']) }}" target="_blank" style="flex-wrap:wrap;scroll-margin-top:24px">
+                    <span class="doc-mark">P</span><b>Proforma EUR</b>
+                    <label for="proforma-transport" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;width:100%">
+                      Koszt transportu (EUR)
+                      <input id="proforma-transport" type="text" inputmode="decimal" name="shipping_cost_eur" pattern="[0-9]{1,6}([.,][0-9]{1,2})?" title="Wpisz kwotę od 0 do 999999,99 EUR, np. 12,50" value="{{ ('%.2f'|format(o['shipping_cost_eur'] or 0))|replace('.', ',') }}" required style="width:100px;text-align:right">
+                    </label>
+                    <button class="btn primary" type="submit" style="width:100%;white-space:normal">Zapisz i pobierz proformę EUR</button>
+                  </form>
+                {% endif %}
                 {% if invoice %}<div class="doc-row"><span class="doc-mark">F</span><div><b>Faktura</b><div class="muted">{{ invoice['invoice_no'] }}{% if invoice['publication_state'] != 'complete' %} · zapis niedokończony{% endif %}</div></div>{% if invoice['publication_state'] == 'complete' %}<a class="btn" href="{{ url_for('invoice_download_admin', invoice_id=invoice['id']) }}" target="_blank">Pobierz</a>{% else %}<a class="btn" href="{{ url_for('order_invoice', order_id=o['id']) }}">Dokończ zapis</a>{% endif %}</div>{% else %}<div class="doc-row"><span class="doc-mark">F</span><div><b>Faktura</b><div class="muted">Jeszcze niewystawiona</div></div></div>{% endif %}
                 {% if current_document %}{% set doc=current_document %}
                 <div class="doc-row" data-current-packing><span class="doc-mark">L</span><div style="min-width:0"><b>Lista pakowa{% if doc['shipped'] %} · wysłana{% endif %}</b><div class="muted">{{ doc['created_at'] }}<br>{{ doc['total_qty'] }} szt. · {{ doc['order_count'] }} zamówień</div></div><a class="btn" href="{{ url_for('order_saved_packing_document' if doc['shipped'] else 'order_packing_current_print', order_id=o['id'], file_hash=doc['file_hash']) }}" target="_blank">Pobierz PDF</a></div>
@@ -1077,12 +1087,7 @@ def register_routes(context):
               <div class="right flex">
                 <a class="btn primary" href="{{ url_for('order_packing_list_download_admin', order_id=o['id']) }}">Pakuj</a>
                 {% if (o['currency'] or 'PLN') == 'EUR' %}
-                  <form method="post" action="{{ url_for('order_proforma', order_id=o['id']) }}" target="_blank" class="flex">
-                    <label class="muted small">Wysyłka EUR
-                      <input type="number" name="shipping_cost_eur" min="0" max="999999.99" step="0.01" value="{{ '%.2f'|format(o['shipping_cost_eur'] or 0) }}" required style="width:110px;">
-                    </label>
-                    <button class="btn primary" type="submit">Zapisz i pobierz proformę EUR</button>
-                  </form>
+                  <a class="btn primary" href="#proforma-transport">Proforma EUR</a>
                   <a class="btn primary" href="{{ url_for('order_invoice', order_id=o['id']) }}">Faktura WDT 0%</a>
                 {% else %}
                   <a class="btn primary" href="{{ url_for('order_invoice', order_id=o['id']) }}">Faktura</a>

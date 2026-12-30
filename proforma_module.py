@@ -1,10 +1,18 @@
 import io
+import re
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from xml.sax.saxutils import escape
 
+from reportlab.lib.colors import HexColor
+from reportlab.lib.enums import TA_LEFT, TA_RIGHT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.utils import ImageReader
-from reportlab.pdfgen import canvas
 from reportlab.lib.units import mm
+from reportlab.platypus import (
+    BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+)
 from foreign_shipping import shipping_amount
 
 
@@ -34,57 +42,164 @@ def generate_proforma_pdf(order, items, company, language="de", logo_path="", ib
     proforma_no = f"PRO-{language.upper()}/{order_id}/{issue:%m/%Y}"
     regular, bold = company.get("pdf_font", "Helvetica"), company.get("pdf_font_bold", "Helvetica-Bold")
     buffer = io.BytesIO()
-    pdf = canvas.Canvas(buffer, pagesize=(210 * mm, 297 * mm))
-    left, right, height = 15 * mm, 195 * mm, 297 * mm
-    navy, muted, pale, line = (0.07,0.13,0.24), (0.34,0.39,0.49), (0.94,0.96,1), (0.84,0.88,0.94)
+    page_width, page_height = A4
+    margin = 16 * mm
+    width = page_width - 2 * margin
+    ink = HexColor("#142940")
+    secondary = HexColor("#485C6D")
+    bronze = HexColor("#87643B")
+    rule = HexColor("#D7E0E5")
+    tint = HexColor("#EDF2F5")
+    white = HexColor("#FFFFFF")
 
-    pdf.setFillColorRGB(*navy); pdf.setFont(bold, 18)
-    pdf.drawString(left, height-18*mm, f"{t['title']}: {proforma_no}")
-    if logo_path:
-        try: pdf.drawImage(ImageReader(logo_path), 165*mm, height-29*mm, 30*mm, 20*mm, preserveAspectRatio=True, anchor="e", mask="auto")
-        except Exception: pass
-    pdf.setStrokeColorRGB(*line); pdf.line(left, height-34*mm, right, height-34*mm)
-    y = height-45*mm
-    pdf.setFillColorRGB(*muted); pdf.setFont(regular, 9)
-    pdf.drawString(left,y,f"{t['place']}: {place}"); pdf.drawString(68*mm,y,f"{t['issue']}: {issue:%d.%m.%Y}"); pdf.drawString(130*mm,y,t['shipping'])
-    pdf.drawString(130*mm,y-5*mm,t['shipping_value']); y-=15*mm
-    pdf.drawString(left,y,f"{t['payment']}: {t['payment_value']}"); pdf.drawString(110*mm,y,f"{t['due']}: {(issue+timedelta(days=7)):%d.%m.%Y}")
-    y-=16*mm
-    pdf.setFillColorRGB(*navy); pdf.setFont(bold,10); pdf.drawString(left,y,t['seller']); pdf.drawString(110*mm,y,t['buyer'])
-    pdf.setFont(regular,9); y-=5*mm
-    seller_lines=[company.get('company_name') or 'Niedźwieccy', company.get('nip') or '', company.get('address') or '', company.get('phone') or '', company.get('email') or '']
-    buyer_lines=[order.get('customer_name') or '', order.get('customer_tax_no') or '', order.get('customer_address') or '', order.get('customer_phone') or '', order.get('customer_email') or '']
-    for idx in range(max(len(seller_lines),len(buyer_lines))):
-        if idx<len(seller_lines) and seller_lines[idx]: pdf.drawString(left,y,str(seller_lines[idx]))
-        if idx<len(buyer_lines) and buyer_lines[idx]: pdf.drawString(110*mm,y,str(buyer_lines[idx]))
-        y-=4.5*mm
-    y-=3*mm; pdf.setFont(bold,9); pdf.drawString(left,y,t['bank']); y-=5*mm; pdf.setFont(regular,9)
-    for bank_line in (f"IBAN: {iban}" if iban else "IBAN: -", f"BIC: {bic}" if bic else "BIC: -", f"Bank: {bank_name}" if bank_name else ""):
-        if bank_line: pdf.drawString(left,y,bank_line); y-=4.5*mm
-    y-=7*mm
-    widths=[12,75,18,32,32,18]; xs=[left]
-    for width in widths: xs.append(xs[-1]+width*mm)
-    pdf.setFillColorRGB(*pale); pdf.roundRect(left,y-8*mm,180*mm,11*mm,2*mm,fill=1,stroke=0)
-    pdf.setFillColorRGB(*navy); pdf.setFont(bold,8)
-    for label,x in zip((t['pos'],t['article'],t['qty'],t['unit'],t['value'],t['vat']),xs[:-1]): pdf.drawString(x+2*mm,y-4.5*mm,label)
-    y-=14*mm; total=Decimal('0')
-    for pos,item in enumerate(items,1):
-        qty=int(item.get('qty') or 0); unit=Decimal(str(item.get('unit_net_price') or item.get('net_price') or 0)); value=unit*qty; total+=value
-        pdf.setFont(regular,9); pdf.setFillColorRGB(*navy)
-        pdf.drawString(xs[0]+2*mm,y,str(pos)); pdf.drawString(xs[1]+2*mm,y,f"{item.get('sku') or '-'}  {item.get('model') or item.get('name') or ''}"[:58])
-        pdf.drawRightString(xs[3]-2*mm,y,str(qty)); pdf.drawRightString(xs[4]-2*mm,y,_money(unit)); pdf.drawRightString(xs[5]-2*mm,y,_money(value)); pdf.drawRightString(xs[6]-2*mm,y,"0%")
-        pdf.setStrokeColorRGB(*line); pdf.line(left,y-5*mm,right,y-5*mm); y-=10*mm
-    shipping = shipping_amount(order.get('shipping_cost_eur'))
-    y-=4*mm; pdf.setFont(bold,10)
-    for label,value in ((t['net'],total),(f"{t['vat']} 0%",0),(t['shipping_cost'],shipping),(t['total'],total+shipping)):
-        pdf.drawRightString(165*mm,y,f"{label}:"); pdf.drawRightString(right,y,_money(value)); y-=6*mm
-    y-=8*mm; pdf.setFont(regular,8.5); pdf.setFillColorRGB(*muted)
-    words=t['note'].split(); line_text='';
-    for word in words:
-        candidate=(line_text+' '+word).strip()
-        if pdf.stringWidth(candidate,regular,8.5)>180*mm:
-            pdf.drawString(left,y,line_text); y-=4.5*mm; line_text=word
-        else: line_text=candidate
-    if line_text: pdf.drawString(left,y,line_text)
-    pdf.save(); buffer.seek(0)
+    # Treat addresses and catalogue strings as plain text, including real line breaks.
+    def paragraph(value, size=9, *, strong=False, color=ink, right=False, gap=0):
+        lines = (" ".join(line.split()) for line in str(value).replace("\x00", "\n").splitlines())
+        text = "<br/>".join(escape(line) for line in lines if line)
+        return Paragraph(text, ParagraphStyle(
+            "proforma", fontName=bold if strong else regular, fontSize=size,
+            leading=size * 1.36, textColor=color, alignment=TA_RIGHT if right else TA_LEFT,
+            spaceAfter=gap, splitLongWords=True, embeddedHyphenation=0,
+        ))
+
+    def label(value):
+        return paragraph(value, 8.5, strong=True, color=bronze, gap=3)
+
+    def table(rows, widths, style=(), repeat=0):
+        base = [
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ]
+        return Table(rows, colWidths=widths, style=TableStyle(base + list(style)),
+                     repeatRows=repeat, hAlign="LEFT")
+
+    def page_header(pdf, doc):
+        pdf.saveState()
+        # The company logo has generous white space above and below the artwork.
+        if logo_path:
+            try:
+                pdf.drawImage(ImageReader(logo_path), margin - 10, page_height - 115,
+                              width=123, height=119, preserveAspectRatio=True,
+                              anchor="c", mask="auto")
+            except (OSError, ValueError, TypeError):
+                pass
+        pdf.setFillColor(ink)
+        pdf.setFont(bold, 22)
+        pdf.drawRightString(page_width - margin, page_height - 51, t["title"])
+        pdf.setFont(regular, 11)
+        pdf.setFillColor(secondary)
+        pdf.drawRightString(page_width - margin, page_height - 72, proforma_no)
+        pdf.setStrokeColor(rule)
+        pdf.setLineWidth(0.7)
+        pdf.line(margin, page_height - 103, page_width - margin, page_height - 103)
+        pdf.line(margin, 48, page_width - margin, 48)
+        pdf.setStrokeColor(bronze)
+        pdf.setLineWidth(1.7)
+        pdf.line(margin, page_height - 103, margin + 44, page_height - 103)
+        pdf.setFont(regular, 8)
+        pdf.drawString(margin, 32, proforma_no)
+        pdf.drawRightString(page_width - margin, 32, f"{t['title']}   /   {doc.page}")
+        pdf.restoreState()
+
+    doc = BaseDocTemplate(buffer, pagesize=A4, title=f"{t['title']} {proforma_no}",
+                          author=company.get("company_name") or "Niedźwieccy")
+    frame = Frame(margin, 62, width, page_height - 62 - 121,
+                  leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+    doc.addPageTemplates(PageTemplate(id="proforma", frames=[frame], onPage=page_header))
+
+    def detail(key, value):
+        return [label(t[key]), paragraph(value, 9.5)]
+
+    metadata = table([[detail("place", place), detail("issue", f"{issue:%d.%m.%Y}"),
+                       detail("shipping", t["shipping_value"])]],
+                     [width * .26, width * .33, width * .41],
+                     [("RIGHTPADDING", (0, 0), (1, 0), 10)])
+
+    def party(key, name, tax_no, address, phone, email):
+        fields = [label(t[key]), paragraph(name or "", 10.1, strong=True, gap=3)]
+        if address:
+            address = re.sub(r",[ \t]+(?=\d{2}-\d{3}\s)", "\n", str(address))
+            fields.append(paragraph(address, 9.2, gap=3))
+        if tax_no:
+            tax_label = "NIP" if key == "seller" else {
+                "de": "USt-IdNr.", "en": "VAT ID", "es": "NIF", "it": "P. IVA",
+            }[language]
+            fields.append(paragraph(f"{tax_label}: {tax_no}"))
+        fields.extend(paragraph(s, color=secondary) for s in (phone, email) if s)
+        return fields
+
+    seller = party("seller", company.get("company_name") or "Niedźwieccy",
+                   company.get("nip"), company.get("address"), company.get("phone"), company.get("email"))
+    buyer = party("buyer", order.get("customer_name"), order.get("customer_tax_no"),
+                  order.get("customer_address"), order.get("customer_phone"), order.get("customer_email"))
+    parties = table([[seller, buyer]], [width * .54, width * .46],
+                    [("RIGHTPADDING", (0, 0), (0, 0), 14)])
+    story = [metadata, Spacer(1, 24), parties, Spacer(1, 25)]
+
+    rows = [[paragraph(t[key], 8.2, strong=True, color=white, right=i >= 2)
+             for i, key in enumerate(("pos", "article", "qty", "unit", "value", "vat"))]]
+    total = Decimal("0")
+    for pos, item in enumerate(items, 1):
+        qty = int(item.get("qty") or 0)
+        unit = Decimal(str(item.get("unit_net_price") or item.get("net_price") or 0))
+        value = unit * qty
+        total += value
+        name = item.get("model") or item.get("name")
+        article = [paragraph(name, 9.4, strong=True, gap=1)] if name else []
+        article.append(paragraph(item.get("sku") or "-", 8.6, color=secondary))
+        rows.append([paragraph(pos, color=secondary), article, paragraph(qty, right=True),
+                     paragraph(_money(unit), right=True), paragraph(_money(value), strong=True, right=True),
+                     paragraph("0%", right=True)])
+    columns = [39, width - 337, 51, 97, 104, 46]
+
+    shipping = shipping_amount(order.get("shipping_cost_eur"))
+    bank = [label(t["bank"])]
+    if bank_name:
+        bank.append(paragraph(bank_name, 9.4, strong=True, gap=2))
+    bank.extend([paragraph(f"IBAN: {iban or '-'}", 9.2), paragraph(f"BIC: {bic or '-'}", 9.2),
+                 Spacer(1, 11), label(t["payment"]), paragraph(t["payment_value"], 9.2)])
+    amount_width = width * .46
+    totals = [
+        [paragraph(key, 9, color=secondary), paragraph(_money(val), right=True)]
+        for key, val in ((t["net"], total), (t["vat"] + " 0%", 0), (t["shipping_cost"], shipping))
+    ]
+    totals.extend([
+        [paragraph(t["total"], 10, strong=True), paragraph(_money(total + shipping), 12, strong=True, right=True)],
+        [paragraph(t["due"], 8.7, color=secondary), paragraph(f"{issue + timedelta(days=7):%d.%m.%Y}", 9, right=True)],
+    ])
+    summary = table(totals, [amount_width * .53, amount_width * .47], [
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (0, -1), 9),
+        ("RIGHTPADDING", (1, 0), (1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("BACKGROUND", (0, 3), (-1, 4), tint),
+        ("TOPPADDING", (0, 3), (-1, 3), 9),
+        ("TOPPADDING", (0, 4), (-1, 4), 0),
+        ("BOTTOMPADDING", (0, 4), (-1, 4), 9),
+    ])
+    settlement = table([[bank, summary]], [width - amount_width, amount_width],
+                       [("RIGHTPADDING", (0, 0), (0, 0), 14)])
+    note = table([[paragraph(t["note"], 8.3, color=secondary)]], [width], [
+        ("LINEABOVE", (0, 0), (-1, 0), .55, rule),
+        ("TOPPADDING", (0, 0), (-1, 0), 11),
+    ])
+    # Keep payment details and the last items together on the final page.
+    rows.append([[Spacer(1, 24), settlement, Spacer(1, 22), note], "", "", "", "", ""])
+    story.append(table(rows, columns, [
+        ("BACKGROUND", (0, 0), (-1, 0), ink),
+        ("VALIGN", (0, 0), (-1, -2), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -2), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -2), 7),
+        ("TOPPADDING", (0, 0), (-1, -2), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -2), 8),
+        ("LINEBELOW", (0, 0), (-1, -2), .55, rule),
+        ("SPAN", (0, -1), (-1, -1)),
+        ("NOSPLIT", (0, max(0, len(rows) - 3)), (-1, -1)),
+    ], repeat=1))
+    doc.build(story)
+    buffer.seek(0)
     return buffer, f"{t['title'].replace(' ','_')}_{proforma_no.replace('/','_')}.pdf"
